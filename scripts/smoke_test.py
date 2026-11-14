@@ -2056,8 +2056,14 @@ def test_builds_v29():
                                                 g10.player))
     g10.draw()
     check("миникарта рисуется с бонусами, минами и турелями", True)
+    # v3.13: F11 РЕАЛЬНО разворачивает (пересоздаёт экран) — и возвращает окно
     g10.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11))
-    check("F11 (во весь экран) не роняет игру", True)
+    check("F11 (во весь экран) не роняет игру и включил режим",
+          g10.fullscreen is True)
+    g10.draw()
+    g10.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11))
+    check("повторный F11 вернул окно (и другие тесты идут в окне)",
+          g10.fullscreen is False)
 
     # бонус Т/Р на карте выдаёт боекомплект (консоль тоже — через apply_powerup)
     g11 = Game()
@@ -5323,6 +5329,80 @@ def test_v312_nitro():
           and g.player.nitro_cd == 0.0)
 
 
+def test_v313_fullscreen():
+    """v3.13 «ВО ВЕСЬ ЭКРАН» — по репорту игрока: «сделай так чтоб я мог
+    сделать игру на весь экран». Старый pygame.display.toggle_fullscreen()
+    на Windows в pygame 2 часто НЕ СРАБАТЫВАЛ — теперь окно пересоздаётся
+    само (FULLSCREEN|SCALED → FULLSCREEN → окно), выбор запоминается
+    в duel_stats.json, работает F11 И ALT+ENTER везде + команда «экран»
+    в консоли."""
+    import json as _json
+    from game import Game, STATS_FILE
+
+    # на всякий случай стартуем с гарантией «окно» в файле
+    g = Game()
+    g.stats["fullscreen"] = 0
+    g._save_stats()
+    g = Game()
+    check("v3.13 старт: игра в окне, флаг fullscreen выключен",
+          g.fullscreen is False and pygame.display.get_surface() is not None)
+
+    # --- F11 в бою: разворот, рисование, память ---
+    g.state = "fight"
+    g._fake_keys = FakeKeys(())
+    g._reset_round()
+    g.draw()
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11))
+    check("F11 в бою разворачивает во весь экран (экран пересоздан)",
+          g.fullscreen is True and pygame.display.get_surface() is not None)
+    g.draw()
+    check("бой рисуется во весь экран без падений", True)
+    check("выбор запомнился в stats: fullscreen=1",
+          g.stats.get("fullscreen") == 1)
+    with open(STATS_FILE, "r", encoding="utf-8") as f:
+        check("duel_stats.json на диске хранит fullscreen=1",
+              _json.load(f).get("fullscreen", 0) == 1)
+
+    # --- ALT+ENTER возвращает в окно ---
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN,
+                                    mod=pygame.KMOD_ALT))
+    check("ALT+ENTER возвращает в окно", g.fullscreen is False)
+    check("после ALT+ENTER stats помнит fullscreen=0",
+          g.stats.get("fullscreen") == 0)
+
+    # --- ALT+ENTER в меню: разворачивает и НЕ стартует игру;
+    # обычный ENTER — стартует игру и НЕ трогает экран ---
+    gm = Game()
+    gm.state = "menu"
+    gm.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN,
+                                     mod=pygame.KMOD_ALT))
+    check("ALT+ENTER в меню разворачивает экран, игру не стартует",
+          gm.fullscreen is True and gm.state == "menu")
+
+    # --- память между запусками: новый Game открывается во весь экран ---
+    g3 = Game()
+    check("новый запуск игры открывается ВО ВЕСЬ ЭКРАН (память выбора)",
+          g3.fullscreen is True)
+    g3.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11))
+    check("F11 у нового запуска возвращает в окно", g3.fullscreen is False)
+
+    # --- консольная команда «экран» ---
+    g3._con_execute("экран")
+    check("консоль: «экран» разворачивает во весь экран", g3.fullscreen is True)
+    g3._con_execute("экран")
+    check("консоль: повторная «экран» возвращает в окно",
+          g3.fullscreen is False)
+
+    # --- обычный ENTER в меню не трогает экран (и файл уже про окно) ---
+    g4 = Game()
+    g4.state = "menu"
+    g4.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+    check("обычный ENTER в меню стартует ангар и НЕ трогает экран",
+          g4.fullscreen is False and g4.state == "select")
+    check("в конце тестов файл stats держит fullscreen=0",
+          _json.load(open(STATS_FILE, "r", encoding="utf-8")).get("fullscreen", 0) == 0)
+
+
 if __name__ == "__main__":
     pygame.init()
     test_maps()
@@ -5365,6 +5445,7 @@ if __name__ == "__main__":
     test_v310_arsenal()
     test_v311_ghost_tunnels()
     test_v312_nitro()
+    test_v313_fullscreen()
     test_bigmap()
     test_points()
     test_score_table()

@@ -307,7 +307,11 @@ def _wrap_tags(tags, font, maxw, max_rows=None):
 class Game:
     def __init__(self):
         pygame.init()
-        self.screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
+        # v3.13: статистику грузим ДО создания окна — оттуда берём
+        # запомненный режим экрана (окно/весь экран).
+        self.stats = self._load_stats()
+        self.fullscreen = bool(self.stats.get("fullscreen"))
+        self.screen = self._make_display()
         pygame.display.set_caption(TITLE)
         self.clock = pygame.time.Clock()
         self.sounds = SoundBank()
@@ -436,12 +440,11 @@ class Game:
         self.con_place = None      # ждём клик, чтобы поставить бонус на карту
         self._con_blink = 0.0
         self._con_reg = self._con_build_registry()
-        self.stats = self._load_stats()
 
     # ================= статистика матчей =================
     def _load_stats(self):
         st = {"wins": 0, "losses": 0, "draws": 0, "best_score": 0,
-              "score_table": []}
+              "score_table": [], "fullscreen": 0}
         try:
             with open(STATS_FILE, "r", encoding="utf-8") as f:
                 d = json.load(f)
@@ -449,6 +452,7 @@ class Game:
             st["losses"] = int(d.get("losses", 0))
             st["draws"] = int(d.get("draws", 0))
             st["best_score"] = int(d.get("best_score", 0))
+            st["fullscreen"] = 1 if d.get("fullscreen") else 0   # v3.13
             rows = d.get("score_table", [])
             if isinstance(rows, list):
                 st["score_table"] = [r for r in rows
@@ -465,6 +469,43 @@ class Game:
                 json.dump(self.stats, f)
         except Exception:
             pass
+
+    # ================= v3.13: ПОЛНОЭКРАННЫЙ РЕЖИМ =================
+    def _make_display(self):
+        """Окно или весь экран (флаг self.fullscreen).
+        v3.13: pygame.display.toggle_fullscreen() на Windows в pygame 2 часто
+        НЕ СРАБАТЫВАЕТ — окно так и остаётся оконным. Поэтому экран
+        пересоздаём САМИ: FULLSCREEN|SCALED растягивает логические 1280x720
+        на весь монитор БЕЗ ИСКАЖЕНИЙ (чёрные полосы по бокам при другом
+        соотношении сторон) и сам пересчитывает координаты мыши. Если система
+        не умеет SCALED — обычный FULLSCREEN; и наконец остаёмся в окне."""
+        flags = pygame.FULLSCREEN | pygame.SCALED if self.fullscreen else 0
+        try:
+            return pygame.display.set_mode((SCREEN_W, SCREEN_H), flags)
+        except Exception:
+            pass
+        if self.fullscreen:
+            try:
+                return pygame.display.set_mode((SCREEN_W, SCREEN_H),
+                                               pygame.FULLSCREEN)
+            except Exception:
+                pass
+        self.fullscreen = False          # во весь экран не вышло — окно
+        return pygame.display.set_mode((SCREEN_W, SCREEN_H))
+
+    def _toggle_fullscreen(self):
+        """v3.13: F11 / ALT+ENTER — разворот во весь экран и обратно.
+        Выбор запоминается в duel_stats.json: при следующем запуске игра
+        откроется в том же режиме (stats грузятся до set_mode)."""
+        self.fullscreen = not self.fullscreen
+        try:
+            self.screen = self._make_display()
+            pygame.display.set_caption(TITLE)
+        except Exception:
+            self.fullscreen = not self.fullscreen    # не вышло — откат
+            return
+        self.stats["fullscreen"] = 1 if self.fullscreen else 0
+        self._save_stats()
 
     # ================= создание боя =================
     def _tank_count(self):
@@ -1054,13 +1095,15 @@ class Game:
         if e.type != pygame.KEYDOWN:
             return
         k = e.key
-        # ----- ПОЛНОЭКРАННЫЙ РЕЖИМ (v2.9): F11 работает ВЕЗДЕ — в меню,
-        # ангаре, бою, паузе и таблице. pygame сам разворачивает окно.
-        if k == pygame.K_F11:
-            try:
-                pygame.display.toggle_fullscreen()
-            except Exception:
-                pass        # headless/dummy-драйвер — молча пропускаем
+        # ----- ПОЛНОЭКРАННЫЙ РЕЖИМ (v2.9 → v3.13): F11 ИЛИ ALT+ENTER
+        # работает ВЕЗДЕ — в меню, ангаре, бою, паузе и таблице. Старый
+        # pygame.display.toggle_fullscreen() на Windows часто НЕ СРАБАТЫВАЛ —
+        # теперь окно пересоздаётся само (FULLSCREEN|SCALED: картинка без
+        # искажений, мышь пересчитывается) и выбор запоминается до
+        # следующего запуска.
+        if k == pygame.K_F11 or (k == pygame.K_RETURN
+                                 and getattr(e, "mod", 0) & pygame.KMOD_ALT):
+            self._toggle_fullscreen()
             return
         # ----- КОНСОЛЬ РАЗРАБОТЧИКА: Ё (`) открывает и закрывает.
         # v2.5: на РУССКОЙ раскладке Windows Ё не даёт K_BACKQUOTE —
@@ -2614,7 +2657,7 @@ class Game:
                                  SCREEN_H / 2 + 152, lbl, kd, data=dta, w=222)
             elif self.state == "pause":
                 self._banner("ПАУЗА", COL_TEXT,
-                             "Esc — продолжить   A — ангар   M — меню")
+                             "Esc — продолжить   A — ангар   M — меню   F11 — во весь экран")
                 for i, (lbl, kd) in enumerate((("ПРОДОЛЖИТЬ", "p_resume"),
                                                ("АНГАР", "to_garage"),
                                                ("МЕНЮ", "p_menu"))):
@@ -2762,7 +2805,7 @@ class Game:
         sub = get_font(30, bold=False).render("танковая дуэль", True, COL_GOLD)
         self.screen.blit(sub, sub.get_rect(center=(SCREEN_W / 2, 235)))
         lines = [
-            "W/S — вперёд и назад   A/D — поворот   Пробел — выстрел   F1 — НИТРО   F2 — ВИД БАШНИ   F11 — ВО ВЕСЬ ЭКРАН",
+            "W/S — вперёд и назад   A/D — поворот   Пробел — выстрел   F1 — НИТРО   F2 — ВИД БАШНИ   F11 / ALT+ENTER — ВО ВЕСЬ ЭКРАН",
             "E — ОКНО ПРИКАЗОВ: 1 ДЕРЖАТЬ · 2 ЗА МНОЙ · 3 ПРИКРЫВАЙ · 4 В АТАКУ · 5 К ТОЧКЕ · 6 ОТСТУПАЙ · 7 ПО МОЕЙ ЦЕЛИ · 8 СВОБОДНО",
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
@@ -2870,7 +2913,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.12 · НИТРО", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.13 · ВО ВЕСЬ ЭКРАН", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -4675,7 +4718,7 @@ class Game:
     def _con_candidates(self):
         """Все слова, которые понимает консоль: команды, предметы, цели."""
         base = (["помощь", "список", "хп", "убить", "ждать", "сброс",
-                 "счёт", "очистить"]
+                 "счёт", "очистить", "экран"]
                 + list(self._con_reg.keys()) + list(self._CON_TARGETS))
         return sorted(set(base))
 
@@ -4814,6 +4857,7 @@ class Game:
                 "  хп <N> [кому] — выставить прочность · убить [кому] — убить",
                 "  ждать <сек> — окно выяснения после вашей смерти (0 — выключить)",
                 "  счёт <N> — накинуть очков · сброс — перезапустить раунд",
+                "  экран — во весь экран и обратно (F11 / ALT+ENTER)",
                 "  список — все предметы · очистить — убрать этот текст",
                 "КОМУ: Игрок / Я / Бот / Бот2..5 / Союзник(2,3,4) / Босс / Все / число",
                 "(в командах Бот — это только ЧУЖАКИ, союзники — Союзник/Союзник2/3/4)",
@@ -4835,6 +4879,11 @@ class Game:
         if parts[0] == "очистить":
             self.con_lines = []
             self.con_scroll = 0
+            return
+        if parts[0] == "экран":      # v3.13: во весь экран и обратно
+            self._toggle_fullscreen()
+            self._con_say("Экран: %s (F11 / ALT+ENTER — переключить)."
+                          % ("ВО ВЕСЬ ЭКРАН" if self.fullscreen else "ОКНО"))
             return
         if parts[0] == "сброс":
             if self.state in ("intro", "fight", "round_end", "pause"):
