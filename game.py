@@ -47,6 +47,7 @@ from settings import (SCREEN_W, SCREEN_H, FPS, TITLE, COL_TEXT, COL_DIM,
                       NITRO_HP_COST, NITRO_ARMOR_DOWN,
                       TUNNEL_W, TUNNEL_H, TUNNEL_CLEAR, TUNNEL_PBR,
                       COCKPIT_ZOOM, COCKPIT_LIFT,
+                      AIR_INTERVAL, AIR_MAX, AIR_FALL_T, AIR_LOOT,
                       SHELL_STAR_DAMAGE_MULT,
                       SHELL_TYPES, SHELL_KEYS, SHELL_BOT_WEIGHTS,
                       FIRE_ZONE_RADIUS, FIRE_ZONE_LIFE, FIRE_ZONE_DPS,
@@ -62,11 +63,15 @@ from arena import (Arena, LAYOUTS, WALL_T, ASSAULT_MAPS, EMPTY_VARIANT,
                    EDITOR_COLS, EDITOR_ROWS, EDITOR_CELL)
 from tank import Tank
 from bot import BotAI, random_build
-from powerup import PowerUp, Mine, PU_INFO
+from powerup import PowerUp, Mine, PU_INFO, Airdrop
 from turret import Turret
 from bullet import Bullet
 from effects import Effects, get_font
 from sound import SoundBank
+
+# v3.14: обычные бонусы выпадают из ВСЕХ видов КРОМЕ ящика авиасброса —
+# «crate» попадает на карту только с неба (или консольной командой «ящик»)
+PU_SPAWN_KINDS = tuple(k for k in PU_INFO if k != "crate")
 
 # моды БОССА (режим «2 против босса»): крепкий, злой, неповоротливый
 BOSS_MODS = {"hp_mult": BOSS_HP_MULT, "damage_mult": 1.3,
@@ -373,6 +378,7 @@ class Game:
         self.cap_hold = ASSAULT_HOLD_T  # сколько обороне ещё держаться
         self._repair_fx = 0.0           # троттлер искр ремонта стен
         self.powerup_t = POWERUP_INTERVAL * 0.6
+        self.air_t = AIR_INTERVAL            # v3.14: таймер авиасброса
         # v2.9: стартовый билд (индекс в BUILD_KEYS или None — «без билда»),
         # выбирается в ангаре; максимум ОДИН билд на танк
         self.sel_build = None
@@ -916,6 +922,7 @@ class Game:
         self.fire_zones = []          # v3.0: огненные лужи с нового раунда
         self.arena.set_dynamic([])
         self.powerup_t = POWERUP_INTERVAL * 0.6
+        self.air_t = AIR_INTERVAL            # v3.14: таймер авиасброса
         self.effects.particles.clear()
         self.effects.texts.clear()
         self.con_place = None
@@ -2520,12 +2527,46 @@ class Game:
     # ================= бонусы =================
     def _powerups_step(self, dt):
         self.powerup_t -= dt
-        if self.powerup_t <= 0 and len(self.powerups) < POWERUP_MAX:
+        # обычные бонусы: кап считаем БЕЗ ящиков авиасброса (ящик не
+        # занимает место в лимите POWERUP_MAX)
+        n_regular = sum(1 for pu in self.powerups
+                        if not getattr(pu, "is_airdrop", False))
+        if self.powerup_t <= 0 and n_regular < POWERUP_MAX:
             x, y = self.arena.free_spot(
-                avoid=tuple((t.x, t.y) for t in self.tanks if t.alive))
-            self.powerups.append(PowerUp(x, y, random.choice(list(PU_INFO))))
+                avoid=tuple([(t.x, t.y) for t in self.tanks if t.alive]
+                            + [(pu.x, pu.y) for pu in self.powerups]))
+            self.powerups.append(PowerUp(x, y,
+                                         random.choice(PU_SPAWN_KINDS)))
             self.powerup_t = POWERUP_INTERVAL
+        # v3.14: АВИАЗБРОС — раз в ~AIR_INTERVAL на карту падает ящик
+        # с сюрпризом (не больше AIR_MAX одновременно). Точка видна на
+        # миникарте СРАЗУ — все едут встречать парашют.
+        self.air_t -= dt
+        if self.air_t <= 0:
+            self.air_t = AIR_INTERVAL * random.uniform(0.75, 1.25)
+            n_air = sum(1 for pu in self.powerups
+                        if getattr(pu, "is_airdrop", False))
+            if n_air < AIR_MAX:
+                x, y = self.arena.free_spot(
+                    avoid=tuple((t.x, t.y) for t in self.tanks if t.alive))
+                self.powerups.append(Airdrop(x, y, AIR_FALL_T))
+                self.effects.float_text(x, y - 70, "АВИАЗБРОС!", COL_GOLD)
+                self.effects.ring(x, y, COL_GOLD, 60, 0.5)
+                self.sounds.play("ric")
         for pu in self.powerups[:]:
+            # v3.14: ящик обновляем и ловим момент ПРИЗЕМЛЕНИЯ («пуф»)
+            is_air = getattr(pu, "is_airdrop", False)
+            was_fall = pu.fall_t if is_air else 0.0
+            pu.update(dt)
+            if is_air:
+                if was_fall > 0 and pu.landed():
+                    self.effects.ring(pu.x, pu.y, PU_INFO["crate"]["color"],
+                                      46, 0.4)
+                    self.effects.burst(pu.x, pu.y, PU_INFO["crate"]["color"],
+                                       10, 180, 0.4, 3)
+                    self.sounds.play("smoke")
+                if not pu.landed():
+                    continue           # в воздухе — брать нельзя
             for t in self.tanks:
                 if t.alive and (t.x - pu.x) ** 2 + (t.y - pu.y) ** 2 < (t.radius + 18) ** 2:
                     self._apply_pickup(t, pu)
@@ -2533,6 +2574,15 @@ class Game:
                     break
 
     def _apply_pickup(self, t, pu):
+        if getattr(pu, "is_airdrop", False):
+            # v3.14: СЮРПРИЗ — в ящике лежит случайный бонус из AIR_LOOT;
+            # заменяем ящик этим бонусом и дальше применяем как обычный.
+            real = random.choice(AIR_LOOT)
+            self.effects.burst(pu.x, pu.y, PU_INFO["crate"]["color"],
+                               16, 300, 0.5, 4)
+            self.effects.float_text(pu.x, pu.y - 66, "СЮРПРИЗ!", COL_GOLD)
+            self.sounds.play("mine")
+            pu = PowerUp(pu.x, pu.y, real)      # вот что было внутри
         info = PU_INFO[pu.kind]
         if pu.kind == "smoke":
             self.smokes.append(Smoke(t.x, t.y))
@@ -2810,7 +2860,7 @@ class Game:
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
             "После смерти: ←/→ выбрать бота и ENTER — ВЗЯТЬ КОНТРОЛЬ над ним (v3.9). В командах — только за союзника.",
-            "Вражеский ★ КОМАНДИР приказывает своим. Консоль (Ё): «помощь» с переносом строк и прокруткой.", 
+            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ (маячат на миникарте). Консоль (Ё): «помощь» с переносом строк и прокруткой.", 
         ]
         y = 290
         for s in lines:
@@ -2913,7 +2963,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.13 · ВО ВЕСЬ ЭКРАН", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.14 · АВИАЗБРОС", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -4596,9 +4646,18 @@ class Game:
             pygame.draw.rect(self.screen, (72, 84, 140),
                              (x0 + r.x * k, y0 + r.y * k,
                               max(1.0, r.w * k), max(1.0, r.h * k)))
-        # v2.9: бонусы — пульсирующие точки цветов бонусов
+        # v2.9: бонусы — пульсирующие точки цветов бонусов;
+        # v3.14: ящик авиасброса — золотая точка ПОКРУПНЕЕ, пульсирует ярче
         for pu in self.powerups:
             px, py = int(x0 + pu.x * k), int(y0 + pu.y * k)
+            if getattr(pu, "is_airdrop", False):
+                rr = 3 + int((1.5 + 1.5 * math.sin(pu.t * 6))
+                             if pu.landed() else 2)
+                pygame.draw.circle(self.screen, PU_INFO["crate"]["color"],
+                                   (px, py), rr)
+                pygame.draw.circle(self.screen, (10, 12, 26), (px, py),
+                                   rr, 1)
+                continue
             pygame.draw.circle(self.screen, PU_INFO[pu.kind]["color"],
                                (px, py), 3)
             pygame.draw.circle(self.screen, (10, 12, 26), (px, py), 3, 1)
@@ -4648,6 +4707,7 @@ class Game:
         for kind, info in PU_INFO.items():
             reg[info["name"].lower()] = ("pu", kind)
         reg["заморозка"] = ("pu", "freeze")   # алиас ЭМИ
+        reg["ящик"] = ("pu", "crate")         # v3.14: алиас авиасброса
         return reg
 
     _CON_TARGETS = ("игрок", "я", "бот", "бот1", "бот2", "бот3", "бот4", "бот5",
@@ -4858,6 +4918,7 @@ class Game:
                 "  ждать <сек> — окно выяснения после вашей смерти (0 — выключить)",
                 "  счёт <N> — накинуть очков · сброс — перезапустить раунд",
                 "  экран — во весь экран и обратно (F11 / ALT+ENTER)",
+                "  ящик — авиасброс с сюрпризом (клик по карте)",
                 "  список — все предметы · очистить — убрать этот текст",
                 "КОМУ: Игрок / Я / Бот / Бот2..5 / Союзник(2,3,4) / Босс / Все / число",
                 "(в командах Бот — это только ЧУЖАКИ, союзники — Союзник/Союзник2/3/4)",
@@ -4980,6 +5041,12 @@ class Game:
         if self.arena.circle_collides(wx, wy, 26):
             self.effects.float_text(wx, wy - 40, "ЗДЕСЬ НЕ ПОСТАВИТЬ",
                                     (255, 90, 90))
+            return
+        if kind == "crate":      # v3.14: консольный ящик тоже ПАДАЕТ С НЕБА
+            self.powerups.append(Airdrop(wx, wy, AIR_FALL_T))
+            self.effects.float_text(wx, wy - 40, "СБРОШЕН — ЖДИ ПАРАШЮТ",
+                                    PU_INFO["crate"]["color"])
+            self.sounds.play("ric")
             return
         self.powerups.append(PowerUp(wx, wy, kind))
         self.effects.burst(wx, wy, PU_INFO[kind]["color"], 10, 150, 0.4, 3)

@@ -12,6 +12,7 @@ sys.path.insert(0, ROOT)
 import pygame
 from game import Game
 from arena import Arena
+from powerup import Airdrop
 
 g = Game()
 # сборка из 8 частей: шасси, корпус, дуло, перк, стихия, проклятья,
@@ -56,6 +57,10 @@ for _ in range(300):        # полминуты боя: следы, снаря�
 g.player.turret_charges = 1
 g._place_turret(g.player)
 g._cam_snap()
+# v3.14 постановка: ЯЩИКИ АВИАЗБРОСА — один ещё на парашюте, один лежит
+# (правая-центральная зона кадра: левее — панель HUD, ниже-правее миникарта)
+g.powerups.append(Airdrop(g.cam[0] + 520, g.cam[1] + 240, 1.2))
+g.powerups.append(Airdrop(g.cam[0] + 780, g.cam[1] + 360, 0.0))
 g.draw()
 out = "/home/z/my-project/tool-results/ffa.png"
 pygame.image.save(g.screen, out)

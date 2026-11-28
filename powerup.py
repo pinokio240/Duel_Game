@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Бонусы: 12 видов + мины, которые танки ставят на арене.
+"""Бонусы: 15 видов + мины, которые танки ставят на арене.
 Стихии на карте не выпадают — они выбираются в ангаре (часть сборки).
-v2.9: добавились ТУРЕЛЬ (Т) и РАЗРЫВНЫЕ (Р)."""
+v2.9: добавились ТУРЕЛЬ (Т) и РАЗРЫВНЫЕ (Р).
+v3.14: ЯЩИК АВИАЗБРОСА (Airdrop) — падает с неба на парашюте,
+внутри случайный бонус (сюрприз — видно только при вскрытии)."""
 import math
 import pygame
 from effects import get_font
@@ -43,6 +45,10 @@ PU_INFO = {
     "wall_ultra":  {"letter": "Н", "color": (255, 110, 200),
                     "name": "НЕВЕРОЯТНО ПРОЧНАЯ",
                     "hint": "1 стена: переживает 16 любых выстрелов"},
+    # ----- v3.14: ящик авиасброса (НЕ выпадает как обычный бонус —
+    # его сбрасывает с неба игра или консоль; ВНЕШНИЙ вид — «?») -----
+    "crate":   {"letter": "?", "color": (255, 208, 0), "name": "АВИАЗБРОС",
+                "hint": "ящик с сюрпризом: случайный бонус при вскрытии"},
 }
 
 _FONTS = {}
@@ -71,6 +77,66 @@ class PowerUp:
         pygame.draw.circle(surf, (26, 32, 58), (x, y), r + 8)
         pygame.draw.circle(surf, info["color"], (x, y), r, 2)
         img = _font(24).render(info["letter"], True, info["color"])
+        surf.blit(img, img.get_rect(center=(x, y)))
+
+
+class Airdrop:
+    """v3.14: ЯЩИК АВИАЗБРОСА. Падает с неба AIR_FALL_T секунд: тень на земле
+    растёт, ящик с парашютом опускается, ПОКА ПАДАЕТ — ВЗЯТЬ НЕЛЬЗЯ. Затем
+    лежит на арене неоновым ящиком со знаком «?» и маячит на миникарте.
+    Внутри случайный бонус из AIR_LOOT — выпадет при вскрытии (игра сама
+    заменит ящик обычным бонусом в _apply_pickup)."""
+
+    is_airdrop = True
+    kind = "crate"          # для миникарты и оценки ботами (PU_INFO["crate"])
+
+    def __init__(self, x, y, fall_t=2.2):
+        self.x = x
+        self.y = y
+        self.fall_t = float(fall_t)
+        self.fall0 = float(fall_t)   # начальная высота (для анимации)
+        self.t = 0.0
+
+    def update(self, dt):
+        self.t += dt
+        if self.fall_t > 0:
+            self.fall_t = max(0.0, self.fall_t - dt)
+
+    def landed(self):
+        return self.fall_t <= 0
+
+    def draw(self, surf, ox=0, oy=0):
+        info = PU_INFO["crate"]
+        x, y = int(self.x + ox), int(self.y + oy)
+        if not self.landed():
+            k = self.fall_t / self.fall0      # 1 — высоко, 0 — у земли
+            h = int(14 + 150 * k)             # высота ящика над точкой
+            # тень на земле: чем ниже ящик, тем она больше
+            sh = int(6 + 10 * (1.0 - k))
+            pygame.draw.circle(surf, (16, 20, 40), (x, y), sh)
+            pygame.draw.circle(surf, info["color"], (x, y), sh, 1)
+            self._crate(surf, info, x, y - h)
+            # парашют: купол и стропы
+            pygame.draw.arc(surf, info["color"],
+                            (x - 22, y - h - 36, 44, 32),
+                            math.pi, 2 * math.pi, 2)
+            for sx in (-20, 0, 20):
+                pygame.draw.line(surf, (125, 135, 175),
+                                 (x + sx, y - h - 20), (x, y - h - 12), 1)
+        else:
+            r = int(17 + 2 * math.sin(self.t * 5))
+            pygame.draw.circle(surf, (26, 32, 58), (x, y), r + 8)
+            pygame.draw.circle(surf, info["color"], (x, y), r, 2)
+            self._crate(surf, info, x, y)
+
+    def _crate(self, surf, info, x, y):
+        """Сам ящик: неоновый квадрат с крестом и знаком «?»."""
+        s = 11
+        pts = [(x - s, y - s), (x + s, y - s), (x + s, y + s), (x - s, y + s)]
+        pygame.draw.polygon(surf, (40, 46, 78), pts)
+        pygame.draw.polygon(surf, info["color"], pts, 2)
+        pygame.draw.line(surf, info["color"], (x - s, y), (x + s, y), 1)
+        img = _font(15).render(info["letter"], True, info["color"])
         surf.blit(img, img.get_rect(center=(x, y)))
 
 

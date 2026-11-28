@@ -108,9 +108,10 @@ def test_elements():
     arena = Arena(0)
 
     # стихии больше НЕТ на карте — она теперь выбирается в ангаре
-    # (v3.2: бонусов теперь 15 — добавились 3 прочные стены)
-    check("на карте 15 бонусов, стихий среди них нет",
-          len(PU_INFO) == 15 and not
+    # (v3.2: бонусов стало 15 — добавились 3 прочные стены;
+    #  v3.14: 16-й вид — ЯЩИК авиасброса, он не спавнится сам, его роняют)
+    check("на карте 16 бонусов, стихий среди них нет",
+          len(PU_INFO) == 16 and "crate" in PU_INFO and not
           (set(PU_INFO) & {"fire", "water", "earth", "electric", "air",
                            "ice", "poison", "vamp"}))
 
@@ -3179,10 +3180,11 @@ def test_v32_assault():
     check("все 21 карт создаются в командном размере",
           all(Arena(i, team=True).w > 0 for i in range(21)))
     # бонусы прочных стен
-    check("в каталоге бонусов 15 позиций (+3 прочные стены)",
-          len(PU_INFO) == 15
+    check("в каталоге бонусов 16 позиций (+3 стены и ящик авиасброса)",
+          len(PU_INFO) == 16
           and all(k in PU_INFO
-                  for k in ("wall_strong", "wall_heavy", "wall_ultra")))
+                  for k in ("wall_strong", "wall_heavy", "wall_ultra",
+                            "crate")))
     gd = Game()
     gd.state = "fight"
     gd._fake_keys = FakeKeys(())
@@ -5403,6 +5405,142 @@ def test_v313_fullscreen():
           _json.load(open(STATS_FILE, "r", encoding="utf-8")).get("fullscreen", 0) == 0)
 
 
+def test_v314_airdrop():
+    """v3.14 «АВИАЗБРОС» — собственная идея: раз в ~24 с на карту падает
+    ящик с сюрпризом: 2.2 с на парашюте (взять нельзя), потом лежит
+    неоновым ящиком «?» и МАЯЧИТ НА МИНИКАРТЕ; при вскрытии — случайный
+    бонус из AIR_LOOT. Боты ценят ящик (PU_VALUE crate=2.0) и едут за ним.
+    Консоль: «ящик» — сброс кликом по карте."""
+    from game import Game, PU_SPAWN_KINDS
+    from settings import (AIR_INTERVAL, AIR_MAX, AIR_FALL_T, AIR_LOOT,
+                          PU_REPAIR_HP, POWERUP_MAX)
+    from powerup import PU_INFO, Airdrop, PowerUp
+    from bot import BotAI, PU_VALUE
+    from arena import Arena, EMPTY_VARIANT
+
+    # --- каталог: константы и что ящик не выпадает как обычный бонус ---
+    check("константы АВИАЗБРОСА: ~24 с, до 2 ящиков, падение 2.2 с",
+          AIR_INTERVAL == 24.0 and AIR_MAX == 2 and AIR_FALL_T == 2.2)
+    check("внутри ящика бывает %d бонуса, и ящика там НЕТ" % len(AIR_LOOT),
+          len(AIR_LOOT) == 15 and "crate" not in AIR_LOOT
+          and all(k in PU_INFO for k in AIR_LOOT))
+    check("обычные бонусы спавнятся из 15 видов без ящика",
+          len(PU_SPAWN_KINDS) == 15 and "crate" not in PU_SPAWN_KINDS)
+    check("в каталоге есть ЯЩИК «?» золотой",
+          PU_INFO["crate"]["letter"] == "?"
+          and PU_INFO["crate"]["color"] == (255, 208, 0))
+
+    # --- спавн по таймеру и падение ---
+    g = Game()
+    check("старт: таймер авиасброса = %.1f" % AIR_INTERVAL,
+          g.air_t == AIR_INTERVAL)
+    g.state = "fight"
+    g._fake_keys = FakeKeys(())
+    g._reset_round()
+    g.ais = []
+    g.powerups.clear()
+    g.air_t = 0.01
+    g._powerups_step(0.02)
+    crates = [pu for pu in g.powerups if getattr(pu, "is_airdrop", False)]
+    check("вышел таймер — ящик упал на карту (и точка объявлена)",
+          len(crates) == 1 and not crates[0].landed())
+
+    # пока падает — взять НЕЛЬЗЯ даже наехав на точку
+    px0, py0 = g.player.x, g.player.y
+    cr = crates[0]
+    g.player.x, g.player.y = cr.x, cr.y
+    g._powerups_step(0.05)
+    check("парашют: наехав на точку, ящик НЕ вскрыть",
+          any(pu is cr for pu in g.powerups))
+
+    # отъезжаем: 140 кадров (2.33 с) — ящик приземлился, «пуф», всё живо
+    g.player.x, g.player.y = px0, py0
+    for _ in range(140):
+        g._powerups_step(1 / 60.0)
+    check("за 2.33 с ящик приземлился и лежит (никто не украл)",
+          cr.landed() and any(pu is cr for pu in g.powerups))
+
+    # --- вскрытие: случайный бонус из AIR_LOOT (форсируем «repair») ---
+    import game as game_mod
+    orig_choice = game_mod.random.choice
+    game_mod.random.choice = lambda seq: "repair"      # внутри — РЕМОНТ
+    try:
+        g.player.hp = 10.0
+        g.player.x, g.player.y = cr.x, cr.y    # наезжаем на лежащий ящик
+        before = len(g.powerups)
+        g._powerups_step(0.02)
+    finally:
+        game_mod.random.choice = orig_choice
+        g.player.x, g.player.y = px0, py0
+    check("вскрытие: ящик исчез, внутри был РЕМОНТ +%d HP" % PU_REPAIR_HP,
+          len(g.powerups) == before - 1
+          and abs(g.player.hp - (10.0 + PU_REPAIR_HP)) < 1e-6)
+
+    # --- лимит: не больше AIR_MAX ящиков, обычный кап их не считает ---
+    g.player.x, g.player.y = 2400, 1400        # игрок далеко от точек
+    g.powerups.clear()
+    g.powerups.append(Airdrop(500, 500, 0.0))
+    g.powerups.append(Airdrop(600, 500, 0.0))
+    g.powerup_t = 99.0           # обычный бонус не мешает
+    g.air_t = 0.01
+    g._powerups_step(0.02)
+    check("на карте не бывает больше %d ящиков" % AIR_MAX,
+          sum(1 for pu in g.powerups if getattr(pu, "is_airdrop", False)) == 2)
+    g.powerups.clear()
+    for i in range(POWERUP_MAX):
+        g.powerups.append(PowerUp(1200 + i * 60, 200, "repair"))
+    g.powerup_t = 0.01           # обычный кап выбрал, а ящиков нет
+    g.air_t = 99.0
+    g._powerups_step(0.02)
+    check("%d обычных бонусов на карте — обычный спавн стоит, ящик кап НЕ считает"
+          % POWERUP_MAX,
+          sum(1 for pu in g.powerups if not getattr(pu, "is_airdrop", False))
+          == POWERUP_MAX)
+
+    # --- консоль: «ящик» -> клик -> падает с неба ---
+    g2 = Game()
+    g2.state = "fight"
+    g2._fake_keys = FakeKeys(())
+    g2._reset_round()
+    g2.ais = []
+    g2.arena = Arena(EMPTY_VARIANT)
+    g2.con_open = True
+    g2._con_execute("ящик")
+    check("консоль: «ящик» ждёт клик (режим установки)",
+          g2.con_place == "crate" and not g2.con_open)
+    cam0 = (g2.cam[0], g2.cam[1])
+    g2.cam[0], g2.cam[1] = 0.0, 0.0          # клик в мировые координаты
+    n0 = len(g2.powerups)
+    g2._con_do_place((400, 400))
+    g2.cam[0], g2.cam[1] = cam0              # камера — список, вернули как было
+    placed = [pu for pu in g2.powerups if getattr(pu, "is_airdrop", False)]
+    check("клик: консольный ящик ТОЖЕ падает с парашютом",
+          len(placed) == 1 and not placed[0].landed())
+
+    # --- боты: ценят ящик и едут за ним ---
+    check("бот ценит ящик (PU_VALUE crate=2.0)", PU_VALUE.get("crate") == 2.0)
+    bot = g2.bots[0]
+    bot.x, bot.y = 700, 400
+    g2.player.x, g2.player.y = 2400, 1400      # чужак далеко — не перехватит
+    airdrop = Airdrop(900, 400, 0.0)           # лежит в 200 px от бота
+    g2.powerups.append(airdrop)
+    ai = BotAI(bot, 2)
+    ai.target = g2.player
+    got = ai._pick_powerup(g2)
+    check("бот сам выбирает ящик целью (дорога чиста)", got is airdrop)
+
+    # --- миникарта и мир рисуются с падающим и лежащим ящиком ---
+    g2.powerups.append(Airdrop(800, 600, 1.5))
+    g2.draw()
+    check("миникарта и мир рисуются с ящиками без падений", True)
+
+    # --- новый раунд: ящики чистятся, таймер свежий ---
+    g2._reset_round()
+    check("новый раунд: ящиков нет, таймер авиасброса свежий",
+          not any(getattr(pu, "is_airdrop", False) for pu in g2.powerups)
+          and g2.air_t == AIR_INTERVAL)
+
+
 if __name__ == "__main__":
     pygame.init()
     test_maps()
@@ -5446,6 +5584,7 @@ if __name__ == "__main__":
     test_v311_ghost_tunnels()
     test_v312_nitro()
     test_v313_fullscreen()
+    test_v314_airdrop()
     test_bigmap()
     test_points()
     test_score_table()

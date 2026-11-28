@@ -22,6 +22,7 @@ PU_VALUE = {
     "mine": 1.2, "smoke": 0.7,
     "turret": 1.6, "he": 1.4,          # v2.9: турель и разрывные
     "wall_strong": 1.4, "wall_heavy": 1.5, "wall_ultra": 1.6,  # v3.2
+    "crate": 2.0,                      # v3.14: ящик с сюрпризом стоит гонки
 }
 
 
