@@ -45,6 +45,7 @@ from settings import (SCREEN_W, SCREEN_H, FPS, TITLE, COL_TEXT, COL_DIM,
                       GHOST_VISIBLE_TIME, GHOST_CLOAK_TIME,
                       NITRO_SPEED_MULT, NITRO_TIME, NITRO_CD,
                       NITRO_HP_COST, NITRO_ARMOR_DOWN,
+                      TP_CELL, TP_SIDE, TP_RANGE_TILES, TP_CD,
                       TUNNEL_W, TUNNEL_H, TUNNEL_CLEAR, TUNNEL_PBR,
                       COCKPIT_ZOOM, COCKPIT_LIFT,
                       AIR_INTERVAL, AIR_MAX, AIR_FALL_T, AIR_LOOT,
@@ -362,6 +363,12 @@ class Game:
         self.ais = []
         self.bullets = []
         self.cockpit = False         # v3.11: ВИД БАШНИ (F2 с v3.12) — вид от первого лица
+        # v3.15: ТЕЛЕПОРТ — режим ВЫБОРА ТОЧКИ прыжка (F3, билд): мир
+        # замирает, курсор ходит по квадрату 5x5 плиток вокруг танка
+        # (смещения в плитках от своей клетки)
+        self.tp_sel = False
+        self.tp_cx = 0
+        self.tp_cy = 0
         self.powerups = []
         self.mines = []
         self.smokes = []
@@ -926,6 +933,9 @@ class Game:
         self.effects.particles.clear()
         self.effects.texts.clear()
         self.con_place = None
+        self.tp_sel = False    # v3.15: выбор телепорта закрывается с раундом
+        self.tp_cx = 0
+        self.tp_cy = 0
         self._apply_build(self.player)   # v2.9: стартовый билд (если выбран)
         # v3.2: ШТУРМ — сброс точки и комплект защитников:
         # у каждого по 5 ПРОЧНЫХ стен, 2 турели и 3 мины (просьба игрока)
@@ -1035,6 +1045,8 @@ class Game:
                 t.cloak_cd = GHOST_VISIBLE_TIME  # цикл маскировки с нуля
             elif item == "nitro":                # v3.12: «Нитро» — навык-форсаж
                 t.nitro_on = True
+            elif item == "tp":                   # v3.15: «Телепорт» — навык-прыжок
+                t.tp_on = True
         for buff, val in bd.get("buffs", {}).items():
             setattr(t, buff, val)
         for mod, val in bd.get("mods", {}).items():   # v3.0: «Стройка века»
@@ -1314,7 +1326,11 @@ class Game:
             if k in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_m):
                 self.state = self._table_from
         elif self.state == "fight":
-            if self.orders_open and k in self.ORDERS_UI_KEYS:
+            if self.tp_sel:
+                # v3.15: режим ВЫБОРА ТОЧКИ ТЕЛЕПОРТА перехватывает весь
+                # ввод (мир и так замер): курсор, прыжок, отмена
+                self._tp_key(k)
+            elif self.orders_open and k in self.ORDERS_UI_KEYS:
                 # v3.6: ОКНО ПРИКАЗОВ перехватывает свои клавиши —
                 # Esc/E закрывают, T — вся команда, Tab — следующий бот,
                 # 1–8 отдают приказы
@@ -1379,6 +1395,9 @@ class Game:
                 if self.player.alive:
                     self.cockpit = not self.cockpit
                     self.sounds.play("ric")
+            elif k == pygame.K_F3:
+                # v3.15: ТЕЛЕПОРТ (билд) — открыть выбор клетки прыжка
+                self._tp_open(self.player)
             elif k == pygame.K_RETURN and not self.player.alive:
                 self._spec_control()   # v3.9: СЕСТЬ ЗА БОТА после своей смерти
         elif self.state == "pause":
@@ -1697,7 +1716,9 @@ class Game:
                 self.state = "fight"
 
         elif self.state == "fight":
-            if not self.con_open:      # консоль на Ё ставит бой на паузу
+            # v3.15: пока идёт ВЫБОР ТОЧКИ телепорта, мир тоже замер —
+            # как пауза (снаряды и боты ждут, таймеры не тикают)
+            if not self.con_open and not self.tp_sel:
                 self._fight_step(dt)
 
         elif self.state == "round_end":
@@ -2464,6 +2485,219 @@ class Game:
         self.sounds.play("pickup")
         return True
 
+    # ================= ТЕЛЕПОРТ (v3.15, билд, F3) =================
+    def _tp_center(self, x, y):
+        """Центр клетки сетки пола (шаг TP_CELL), в которой лежит точка."""
+        return (int(x // TP_CELL) * TP_CELL + TP_CELL / 2.0,
+                int(y // TP_CELL) * TP_CELL + TP_CELL / 2.0)
+
+    def _tp_target(self, t):
+        """Мировая точка выбранной клетки: центр клетки танка + смещение
+        курсора в плитках (квадрат 5x5 вокруг танка, ±2 плитки)."""
+        gx, gy = self._tp_center(t.x, t.y)
+        return (gx + self.tp_cx * TP_CELL, gy + self.tp_cy * TP_CELL)
+
+    def _tp_valid(self, t, tx, ty):
+        """Клетку можно занять: внутри карты, не стена/барьер и не чужой
+        танк вплотную. Мины и бонусы НЕ мешают (мина всё равно сработает)."""
+        if not (t.radius * 0.5 < tx < self.arena.w - t.radius * 0.5
+                and t.radius * 0.5 < ty < self.arena.h - t.radius * 0.5):
+            return False
+        if self.arena.circle_collides(tx, ty, t.radius * 0.9):
+            return False
+        for o in self.tanks:
+            if o is not t and o.alive:
+                d2 = (o.x - tx) ** 2 + (o.y - ty) ** 2
+                if d2 < (t.radius + o.radius) ** 2:
+                    return False
+        return True
+
+    def _tp_open(self, t, force=False):
+        """Открыть выбор точки телепорта: мир замер (update не тикает),
+        курсор на своей клетке. force=True — консоль, без билда и кулдауна."""
+        if t is None or not t.alive or self.state != "fight" or self.tp_sel:
+            return False
+        if not force and (not t.tp_on or t.tp_cd > 0):
+            return False
+        self.tp_sel = True
+        self.tp_cx = 0
+        self.tp_cy = 0
+        self.sounds.play("ric")
+        return True
+
+    def _tp_key(self, k):
+        """Клавиши в режиме выбора точки: курсор стрелками/WASD (шаг —
+        плитка, предел ±TP_RANGE_TILES), ПРОБЕЛ/Enter — прыжок,
+        Esc/F3 — отмена. Остальные клавиши игнорируются (мир замер)."""
+        m = TP_RANGE_TILES
+        if k in (pygame.K_ESCAPE, pygame.K_F3):
+            self.tp_sel = False
+            return
+        if k in (pygame.K_w, pygame.K_UP):
+            self.tp_cy = max(-m, self.tp_cy - 1)
+        elif k in (pygame.K_s, pygame.K_DOWN):
+            self.tp_cy = min(m, self.tp_cy + 1)
+        elif k in (pygame.K_a, pygame.K_LEFT):
+            self.tp_cx = max(-m, self.tp_cx - 1)
+        elif k in (pygame.K_d, pygame.K_RIGHT):
+            self.tp_cx = min(m, self.tp_cx + 1)
+        elif k in (pygame.K_SPACE, pygame.K_RETURN):
+            self._tp_confirm()
+
+    def _tp_confirm(self):
+        """Прыжок на выбранную клетку: своя — «МЫ УЖЕ ЗДЕСЬ» (остаёмся в
+        выборе), занятая/стена — «ЗАНЯТО» (остаёмся), валидная — прыжок."""
+        p = self.player
+        if p is None or not p.alive:
+            self.tp_sel = False
+            return
+        if self.tp_cx == 0 and self.tp_cy == 0:
+            self.effects.float_text(p.x, p.y - 60, "МЫ УЖЕ ЗДЕСЬ",
+                                    (255, 200, 90))
+            self.sounds.play("ric")
+            return
+        tx, ty = self._tp_target(p)
+        if self._tp_valid(p, tx, ty):
+            self._do_teleport(p, tx, ty)
+            self.tp_sel = False
+        else:
+            self.effects.float_text(p.x, p.y - 60, "ЗАНЯТО", (255, 110, 110))
+            self.sounds.play("ric")
+
+    def _tp_click(self, pos):
+        """Клик мышью в режиме телепорта: прыгнуть на клетку под курсором.
+        Вне квадрата 5x5 — «СЛИШКОМ ДАЛЕКО», занятая — «ЗАНЯТО»."""
+        p = self.player
+        if p is None or not p.alive:
+            self.tp_sel = False
+            return
+        wx, wy = pos[0] + self.cam[0], pos[1] + self.cam[1]   # как в консоли
+        gx, gy = self._tp_center(p.x, p.y)
+        dx = int(round((wx - gx) / TP_CELL))
+        dy = int(round((wy - gy) / TP_CELL))
+        if abs(dx) > TP_RANGE_TILES or abs(dy) > TP_RANGE_TILES \
+                or (dx == 0 and dy == 0):
+            self.effects.float_text(p.x, p.y - 60, "СЛИШКОМ ДАЛЕКО",
+                                    (255, 200, 90))
+            return
+        self.tp_cx, self.tp_cy = dx, dy
+        self._tp_confirm()
+
+    def _do_teleport(self, t, tx, ty):
+        """Сам прыжок: пуф и кольцо на обоих концах, всплывающая плашка,
+        тряска и звук; перезарядка TP_CD. Камера игрока прыгает вместе
+        с танком (мгновенно, без панорамы через всю карту)."""
+        ox, oy = t.x, t.y
+        t.x, t.y = tx, ty
+        self.effects.burst(ox, oy, (225, 140, 255), 14, 240, 0.4, 4)
+        self.effects.ring(ox, oy, (225, 140, 255), 62, 0.35)
+        self.effects.burst(tx, ty, (225, 140, 255), 18, 190, 0.55, 5)
+        self.effects.ring(tx, ty, (225, 140, 255), 92, 0.45)
+        self.effects.float_text(tx, ty - 62, "ТЕЛЕПОРТ!", (225, 140, 255))
+        if t is self.player:
+            self.effects.shake(4, 0.2)
+            self._cam_snap()
+        self.sounds.play("freeze")
+        t.tp_cd = TP_CD
+
+    def _bot_tp_evade(self, t, enemy):
+        """Бот с ТЕЛЕПОРТОМ прыгает сам (v3.15): в него летит снаряд
+        (ближе 300 px и курс на него) или он подбит (< 35% HP), а чужак
+        рядом (< 460 px). Прыгает в валидную клетку квадрата, которая
+        максимально далеко от угроз; если лучше не станет — не дёргается."""
+        if not t.alive or not t.tp_on or t.tp_cd > 0:
+            return False
+        threats = []
+        for b in self.bullets:
+            if b.owner is t:
+                continue
+            sp = math.hypot(b.vx, b.vy)
+            dx, dy = t.x - b.x, t.y - b.y
+            d = math.hypot(dx, dy)
+            if d < 300.0 and sp > 1.0 and (dx * b.vx + dy * b.vy) / (d * sp) > 0.72:
+                threats.append((b.x, b.y))
+        if enemy is not None and enemy.alive and t.hp < t.max_hp * 0.35 \
+                and math.hypot(enemy.x - t.x, enemy.y - t.y) < 460.0:
+            threats.append((enemy.x, enemy.y))
+        if not threats:
+            return False
+        cur = min(math.hypot(t.x - ux, t.y - uy) for ux, uy in threats)
+        best, best_s = None, 0.0
+        gx, gy = self._tp_center(t.x, t.y)
+        for dx in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1):
+            for dy in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1):
+                if dx == 0 and dy == 0:
+                    continue
+                tx, ty = gx + dx * TP_CELL, gy + dy * TP_CELL
+                if not self._tp_valid(t, tx, ty):
+                    continue
+                s = min(math.hypot(tx - ux, ty - uy) for ux, uy in threats)
+                if s > best_s:
+                    best, best_s = (tx, ty), s
+        if best is None or best_s < cur + 30.0:
+            return False
+        self._do_teleport(t, best[0], best[1])
+        return True
+
+    def _draw_tp_grid(self, surf, ox, oy):
+        """Квадрат выбора 5x5 плиток вокруг танка: валидные клетки —
+        неоновый контур, стены/чужаки — тусклый красный, курсор — яркая
+        пульсирующая клетка. Мир под квадратом затемняется."""
+        p = self.player
+        if p is None or not p.alive:
+            return
+        gx, gy = self._tp_center(p.x, p.y)
+        edge = (225, 140, 255)
+        dim = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+        dim.fill((5, 6, 14, 110))
+        surf.blit(dim, (0, 0))
+        pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() * 0.008)
+        for dx in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1):
+            for dy in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1):
+                cx = gx + dx * TP_CELL + ox
+                cy = gy + dy * TP_CELL + oy
+                r = pygame.Rect(int(cx - TP_CELL / 2), int(cy - TP_CELL / 2),
+                                TP_CELL, TP_CELL)
+                if r.left > SCREEN_W or r.top > SCREEN_H \
+                        or r.right < 0 or r.bottom < 0:
+                    continue
+                if dx == 0 and dy == 0:
+                    pygame.draw.rect(surf, (120, 130, 170), r, 1,
+                                     border_radius=6)
+                elif self._tp_valid(p, cx - ox, cy - oy):
+                    fill = pygame.Surface((TP_CELL, TP_CELL), pygame.SRCALPHA)
+                    fill.fill((*edge, 26))
+                    surf.blit(fill, r.topleft)
+                    pygame.draw.rect(surf, edge, r, 1, border_radius=6)
+                else:
+                    pygame.draw.rect(surf, (150, 60, 70), r, 1,
+                                     border_radius=6)
+                if (dx, dy) == (self.tp_cx, self.tp_cy):
+                    pygame.draw.rect(surf, (255, 255, 255), r, 2,
+                                     border_radius=6)
+                    fill = pygame.Surface((TP_CELL, TP_CELL), pygame.SRCALPHA)
+                    fill.fill((*edge, int(90 + 90 * pulse)))
+                    surf.blit(fill, r.topleft)
+        # рамка всего квадрата выбора
+        half = TP_RANGE_TILES * TP_CELL + TP_CELL / 2.0
+        box = pygame.Rect(int(gx + ox - half), int(gy + oy - half),
+                          int(half * 2), int(half * 2))
+        pygame.draw.rect(surf, edge, box, 2, border_radius=10)
+
+    def _tp_screen_hint(self):
+        """Подсказка поверх экрана в режиме выбора точки телепорта."""
+        s = ("ТЕЛЕПОРТ — выбери клетку:  стрелки/WASD или клик мышью  ·  "
+             "ПРОБЕЛ — прыгнуть  ·  ESC/F3 — отмена  ·  мир замер")
+        size = 20
+        while size > 14 and get_font(size, bold=False).size(s)[0] > SCREEN_W - 30:
+            size -= 1
+        img = get_font(size, bold=False).render(s, True, (225, 140, 255))
+        y = SCREEN_H - 26          # внизу — не накрывает верхний HUD
+        pad = pygame.Surface((img.get_width() + 30, 34), pygame.SRCALPHA)
+        pad.fill((10, 8, 22, 190))
+        self.screen.blit(pad, (SCREEN_W / 2 - pad.get_width() / 2, y - 16))
+        self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y)))
+
     def _emp_blast(self, t):
         """ЭМИ-взрыв вокруг танка t (бонус «Э» или носимый заряд по X):
         v2.6.2 — бьёт ТОЛЬКО ЧУЖИХ, союзники подобравшего целы (над
@@ -2638,6 +2872,9 @@ class Game:
                     else:
                         t.draw(self.world, ox, oy)    # призрак — тусклый контур
             self.effects.draw(self.world, ox, oy)
+            # v3.15: квадрат выбора точки ТЕЛЕПОРТА поверх мира
+            if self.tp_sel and self.state == "fight":
+                self._draw_tp_grid(self.world, ox, oy)
             self._draw_tunnel_roofs(self.world, ox, oy)   # v3.11: крыши
             for s in self.smokes:
                 s.draw(self.world, ox, oy)
@@ -2659,6 +2896,8 @@ class Game:
             self._draw_hud()
             if self.state == "fight" and self.orders_open:
                 self._draw_orders()   # v3.5: окно приказов поверх HUD
+            if self.tp_sel and self.state == "fight":
+                self._tp_screen_hint()   # v3.15: подсказка телепорта
             if self.state == "intro":
                 self._banner("РАУНД %d" % self.round, COL_GOLD,
                              "карта «%s»" % self.arena.name)
@@ -2855,7 +3094,7 @@ class Game:
         sub = get_font(30, bold=False).render("танковая дуэль", True, COL_GOLD)
         self.screen.blit(sub, sub.get_rect(center=(SCREEN_W / 2, 235)))
         lines = [
-            "W/S — вперёд и назад   A/D — поворот   Пробел — выстрел   F1 — НИТРО   F2 — ВИД БАШНИ   F11 / ALT+ENTER — ВО ВЕСЬ ЭКРАН",
+            "W/S — вперёд и назад   A/D — поворот   Пробел — выстрел   F1 — НИТРО   F2 — ВИД БАШНИ   F3 — ТЕЛЕПОРТ   F11 / ALT+ENTER — ВО ВЕСЬ ЭКРАН",
             "E — ОКНО ПРИКАЗОВ: 1 ДЕРЖАТЬ · 2 ЗА МНОЙ · 3 ПРИКРЫВАЙ · 4 В АТАКУ · 5 К ТОЧКЕ · 6 ОТСТУПАЙ · 7 ПО МОЕЙ ЦЕЛИ · 8 СВОБОДНО",
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
@@ -2963,7 +3202,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.14 · АВИАЗБРОС", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.15 · ТЕЛЕПОРТ", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -4341,6 +4580,11 @@ class Game:
                 sfx.append("НИТРО: ПЕРЕЗАРЯДКА %.1f" % t.nitro_cd)
             else:
                 sfx.append("НИТРО ГОТОВ (F1)")
+        if t.tp_on:                            # v3.15: «Телепорт»
+            if t.tp_cd > 0:
+                sfx.append("ТЕЛЕПОРТ: ПЕРЕЗАРЯДКА %.1f" % t.tp_cd)
+            else:
+                sfx.append("ТЕЛЕПОРТ ГОТОВ (F3)")
         if t.shield_t > 0:
             sfx.append("ЩИТ %.0f" % t.shield_t)
         # ЛАЗЕРНЫЙ ВЕЕР: лазер + веер вместе — лучи веером
@@ -4778,7 +5022,7 @@ class Game:
     def _con_candidates(self):
         """Все слова, которые понимает консоль: команды, предметы, цели."""
         base = (["помощь", "список", "хп", "убить", "ждать", "сброс",
-                 "счёт", "очистить", "экран"]
+                 "счёт", "очистить", "экран", "телепорт"]
                 + list(self._con_reg.keys()) + list(self._CON_TARGETS))
         return sorted(set(base))
 
@@ -4919,6 +5163,7 @@ class Game:
                 "  счёт <N> — накинуть очков · сброс — перезапустить раунд",
                 "  экран — во весь экран и обратно (F11 / ALT+ENTER)",
                 "  ящик — авиасброс с сюрпризом (клик по карте)",
+                "  телепорт — выбор клетки 5х5 и прыжок (F3 / билд ТЕЛЕПОРТ)",
                 "  список — все предметы · очистить — убрать этот текст",
                 "КОМУ: Игрок / Я / Бот / Бот2..5 / Союзник(2,3,4) / Босс / Все / число",
                 "(в командах Бот — это только ЧУЖАКИ, союзники — Союзник/Союзник2/3/4)",
@@ -4945,6 +5190,19 @@ class Game:
             self._toggle_fullscreen()
             self._con_say("Экран: %s (F11 / ALT+ENTER — переключить)."
                           % ("ВО ВЕСЬ ЭКРАН" if self.fullscreen else "ОКНО"))
+            return
+        if parts[0] == "телепорт":   # v3.15: открыть выбор клетки прыжка
+            if self.state != "fight" or self.player is None \
+                    or not self.player.alive:
+                self._con_say("Телепорт — только в бою и живым.")
+            elif self.tp_sel:
+                self._con_say("Выбор клетки уже открыт.")
+            else:
+                # force=True: в консоли прыгаем и без билда, и без кулдауна
+                self._tp_open(self.player, force=True)
+                self._con_say("ТЕЛЕПОРТ: выбери клетку квадрата 5х5 —"
+                              " стрелки/WASD или клик, ПРОБЕЛ — прыгнуть,"
+                              " ESC — отмена. Мир замер.")
             return
         if parts[0] == "сброс":
             if self.state in ("intro", "fight", "round_end", "pause"):
@@ -5129,6 +5387,9 @@ class Game:
                     if self.con_place and self.state == "fight" \
                             and not self.con_open:
                         self._con_do_place(e.pos)   # бонус кликом на карту
+                    elif self.tp_sel and self.state == "fight" \
+                            and not self.con_open:
+                        self._tp_click(e.pos)   # v3.15: телепорт кликом
                     elif not self.con_open:
                         self.on_click(e.pos)     # мышь: выбор и кнопки
                 elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3 \

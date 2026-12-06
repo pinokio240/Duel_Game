@@ -1736,9 +1736,9 @@ def test_builds_v29():
     class _Snd:
         def play(self, *a, **k): pass
 
-    # ----- каталог билдов: ЧЕТЫРНАДЦАТЬ штук (v3.10: +КОНУС/ВОЛНА, v3.11: +ПРИЗРАК, v3.12: +НИТРО) -----
-    check("в игре ЧЕТЫРНАДЦАТЬ билдов (v3.11: +ПРИЗРАК, v3.12: +НИТРО)",
-          len(BUILDS) == 14 and len(BUILD_KEYS) == 14)
+    # ----- каталог билдов: ПЯТНАДЦАТЬ штук (v3.10: +КОНУС/ВОЛНА, v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ) -----
+    check("в игре ПЯТНАДЦАТЬ билдов (v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ)",
+          len(BUILDS) == 15 and len(BUILD_KEYS) == 15)
     check("КАМИКАДЗЕ: 3 волны по 25, урон x1.30, одноразовый и ТОЛЬКО билд",
           BUILD_KEYS.index("kamikaze") == 9
           and BUILDS["kamikaze"]["items"] == {"kamikaze": 1}
@@ -1841,9 +1841,9 @@ def test_builds_v29():
     g2.state = "select"
     g2.draw()
     zones = [r for r, kd, d in g2._click_zones if kd == "build"]
-    check("в ангаре 15 кнопок билдов («НЕТ» + 14,"
-          " v3.11: +ПРИЗРАК, v3.12: +НИТРО)",
-          len(zones) == 15)
+    check("в ангаре 16 кнопок билдов («НЕТ» + 15,"
+          " v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ)",
+          len(zones) == 16)
     z0 = next(r for r, kd, d in g2._click_zones
               if kd == "build" and d == 0)
     g2.on_click(z0.center)
@@ -2185,7 +2185,7 @@ def test_v30_zavarushka():
                           BUILDS, BUILD_KEYS, BULLET_DAMAGE, BULLET_SPEED,
                           BULLET_BOUNCES, SHELL_AP_DAMAGE_MULT,
                           SHELL_AP_SPEED_MULT, SHELL_HE_DAMAGE_MULT,
-                          SHELL_FIRE_DAMAGE_MULT)
+                          SHELL_FIRE_DAMAGE_MULT, SCREEN_W, SCREEN_H)
     from bullet import Bullet
 
     class _Fx:
@@ -2400,7 +2400,12 @@ def test_v30_zavarushka():
     cam0 = (g8.cam[0], g8.cam[1])
     for _ in range(240):
         g8._update_cam(1 / 60.0)
-    dist = math.hypot(g8.cam[0] - (first.x - 640), g8.cam[1] - (first.y - 360))
+    # цель камеры ПЕРЕЖИМАЕТСЯ у края арены (_update_cam) — сравниваем
+    # с реальной целью, иначе спавн бота у нижнего края даёт ложный
+    # «остаток» (v3.15: бывший флак ~17% запусков)
+    exp_x = min(max(first.x - 640, 0.0), g8.arena.w - SCREEN_W)
+    exp_y = min(max(first.y - 360, 0.0), g8.arena.h - SCREEN_H)
+    dist = math.hypot(g8.cam[0] - exp_x, g8.cam[1] - exp_y)
     check("камера едет ЗА СПЕКТАТОРСКОЙ целью", dist < 60,
           "(cam %s -> %s, остаток %.0f px)" % (
               (int(cam0[0]), int(cam0[1])),
@@ -5541,6 +5546,241 @@ def test_v314_airdrop():
           and g2.air_t == AIR_INTERVAL)
 
 
+def test_v315_teleport():
+    """v3.15 «ТЕЛЕПОРТ» — по репорту игрока: «добавь силу телепорт ты
+    можешь телепортироваться на небольшой расстояние и когда ты
+    используешь силу ты выбираешь куда телепортироваться (в пределах
+    квадрата например 5 на 5 плиток)»:
+    1) билд №15 ТЕЛЕПОРТ (F3): выбор КЛЕТКИ в квадрате 5x5 плиток вокруг
+       танка, мир на время выбора замер; курсор стрелками/WASD или
+       кликом, ПРОБЕЛ/Enter — прыжок, Esc/F3 — отмена; стены и чужие
+       танки — «ЗАНЯТО»; перезарядка 12 с;
+    2) боты прыгают сами: от летящего снаряда или когда подбит."""
+    from game import Game
+    from settings import (BUILD_KEYS, BUILDS, TP_CELL, TP_SIDE,
+                          TP_RANGE_TILES, TP_CD, SCREEN_W)
+    from powerup import PU_INFO
+    from effects import get_font
+    from bullet import Bullet
+
+    # --- 1) каталог: 15-й билд с верными константами ---
+    check("ТЕЛЕПОРТ — 15-й билд, клавиша F3 в описании, в бонусах НЕ появляется",
+          BUILD_KEYS.index("tp") == 14
+          and BUILDS["tp"]["items"] == {"tp": 1}
+          and "F3" in BUILDS["tp"]["desc"]
+          and "tp" not in PU_INFO)
+    check("константы ТЕЛЕПОРТ: плитка 48, квадрат 5x5 (±2), перезарядка 12 с",
+          TP_CELL == 48 and TP_SIDE == 5 and TP_RANGE_TILES == 2
+          and abs(TP_CD - 12.0) < 1e-9)
+    # панель ангара: 16 плиток (НЕТ + 15 билдов) влезают в экран
+    gap = 10
+    names = ["НЕТ"] + [(BUILDS[k]["name"] + ": КРУГ") if k == "kamikaze"
+                       else BUILDS[k]["name"] for k in BUILD_KEYS]
+    fsize = 13
+    while fsize > 10 and sum(get_font(fsize).size(nm)[0] + 18
+                             for nm in names) \
+            + gap * (len(names) - 1) > SCREEN_W - 24:
+        fsize -= 1
+    width = sum(get_font(fsize).size(nm)[0] + 18 for nm in names) \
+        + gap * (len(names) - 1)
+    check("панель ангара: 16 плиток влезают в экран (шрифт %d)" % fsize,
+          width <= SCREEN_W - 24, "(%d px)" % width)
+
+    # --- 2) билд доезжает до танка, F3 открывает и закрывает выбор ---
+    g = Game()
+    g.mode = 2
+    g.sel_build = BUILD_KEYS.index("tp")
+    g.start_match()
+    g.state = "fight"
+    g._fake_keys = FakeKeys(())
+    g.ais = []                       # боты без ИИ — не мешают
+    p = g.player
+    check("билд ТЕЛЕПОРТ дошёл до танка (навык готов)",
+          p.tp_on and p.tp_cd == 0.0)
+    tags = g._status_tags(p)
+    check("HUD: ТЕЛЕПОРТ ГОТОВ (F3)",
+          any("ТЕЛЕПОРТ ГОТОВ (F3)" in s for s in tags))
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    check("F3 открывает выбор точки (курсор на своей клетке)",
+          g.tp_sel and (g.tp_cx, g.tp_cy) == (0, 0))
+    g.draw()
+    check("квадрат выбора и подсказка рисуются без падений", True)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    check("повторный F3 закрывает выбор (отмена)",
+          not g.tp_sel and p.tp_cd == 0.0)
+
+    # --- 3) мир ЗАМЕР, пока открыт выбор ---
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    p.cooldown = 0.5                  # перезарядка орудия как маркер времени
+    g.update(0.05)
+    check("мир замер: перезарядка орудия не тикает в выборе",
+          g.tp_sel and p.cooldown == 0.5)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+    g.update(0.05)
+    check("после отмены время пошло: перезарядка тикает",
+          not g.tp_sel and p.cooldown < 0.5)
+
+    # --- 4) курсор ходит по квадрату и упирается в край ±2 ---
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    for _ in range(3):
+        g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_w))
+    check("W ходит вверх по плиткам", g.tp_cy == -2)
+    for _ in range(5):
+        g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d))
+    check("D ходит вправо и упирается в край +2",
+          g.tp_cx == 2 and g.tp_cy == -2)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_a))
+    check("A возвращает на плитку влево", g.tp_cx == 1)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_q))
+    check("остальные клавиши в выборе игнорируются (Q не ставит стену)",
+          g.tp_sel and not g.barriers)
+
+    # --- 5) своя клетка: «МЫ УЖЕ ЗДЕСЬ», выбор остаётся ---
+    g.tp_cx, g.tp_cy = 0, 0
+    x0, y0 = p.x, p.y
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    check("прыжок на свою клетку отбивается («МЫ УЖЕ ЗДЕСЬ»)",
+          g.tp_sel and abs(p.x - x0) < 1e-6 and abs(p.y - y0) < 1e-6)
+
+    # --- 6) валидная клетка: танк прыгает ровно в центр клетки ---
+    gx, gy = g._tp_center(p.x, p.y)
+    cand = [(a, b) for a in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1)
+            for b in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1)
+            if (a, b) != (0, 0)
+            and g._tp_valid(p, gx + a * TP_CELL, gy + b * TP_CELL)]
+    check("в квадрате 5x5 вокруг танка есть валидные клетки", bool(cand))
+    dx, dy = cand[0]
+    tx, ty = gx + dx * TP_CELL, gy + dy * TP_CELL
+    # курсор выставляем КЛАВИШАМИ: сначала в 0, потом нужное смещение
+    g.tp_cx, g.tp_cy = 0, 0
+    for _ in range(abs(dx)):
+        g.on_keydown(pygame.event.Event(pygame.KEYDOWN,
+                                        key=pygame.K_d if dx > 0
+                                        else pygame.K_a))
+    for _ in range(abs(dy)):
+        g.on_keydown(pygame.event.Event(pygame.KEYDOWN,
+                                        key=pygame.K_s if dy > 0
+                                        else pygame.K_w))
+    check("курсор дошёл до выбранной клетки клавишами",
+          (g.tp_cx, g.tp_cy) == (dx, dy))
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    check("ПРОБЕЛ: прыжок ровно в центр клетки %s" % ((dx, dy),),
+          not g.tp_sel and abs(p.x - tx) < 1e-6 and abs(p.y - ty) < 1e-6)
+    check("после прыжка пошла перезарядка %.0f с" % TP_CD,
+          abs(p.tp_cd - TP_CD) < 1e-6)
+    tags = g._status_tags(p)
+    check("HUD: ТЕЛЕПОРТ: ПЕРЕЗАРЯДКА N",
+          any("ТЕЛЕПОРТ: ПЕРЕЗАРЯДКА" in s for s in tags))
+    p.update(2.0)
+    check("перезарядка тикает: 12 -> 10 с",
+          abs(p.tp_cd - (TP_CD - 2.0)) < 1e-6)
+    p.update(TP_CD)
+    check("навык снова готов (HUD)", p.tp_cd == 0.0
+          and any("ТЕЛЕПОРТ ГОТОВ (F3)" in s for s in g._status_tags(p)))
+
+    # --- 7) занятая клетка чужим танком: «ЗАНЯТО», прыжка нет ---
+    p.tp_cd = 0.0
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    gx, gy = g._tp_center(p.x, p.y)
+    b0 = g.bots[0]
+    bx0, by0 = b0.x, b0.y
+    spot = None
+    for ddx in (-2, -1, 1, 2):
+        for ddy in (-2, -1, 1, 2):
+            if (ddx, ddy) != (0, 0) and \
+                    not g._tp_valid(p, gx + ddx * TP_CELL, gy + ddy * TP_CELL):
+                spot = (ddx, ddy)
+                break
+        if spot:
+            break
+    if spot is None:
+        # вокруг открыто — ставим бота на клетку (1,1) вручную
+        spot = (1, 1)
+        b0.x, b0.y = gx + TP_CELL, gy + TP_CELL
+    g.tp_cx, g.tp_cy = spot
+    x0, y0 = p.x, p.y
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+    check("клетка занята чужим танком — «ЗАНЯТО», прыжка нет",
+          g.tp_sel and abs(p.x - x0) < 1e-6 and abs(p.y - y0) < 1e-6)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+    b0.x, b0.y = bx0, by0
+
+    # --- 8) клик мышью: прыжок на клетку, издалека — «СЛИШКОМ ДАЛЕКО» ---
+    p.tp_cd = 0.0
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    gx, gy = g._tp_center(p.x, p.y)
+    cand = [(a, b) for a in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1)
+            for b in range(-TP_RANGE_TILES, TP_RANGE_TILES + 1)
+            if (a, b) != (0, 0)
+            and g._tp_valid(p, gx + a * TP_CELL, gy + b * TP_CELL)]
+    dx, dy = cand[0]
+    tx, ty = gx + dx * TP_CELL, gy + dy * TP_CELL
+    g._tp_click((tx - g.cam[0], ty - g.cam[1]))
+    check("клик мышью по клетке прыгает сразу",
+          not g.tp_sel and abs(p.x - tx) < 1e-6 and abs(p.y - ty) < 1e-6)
+    p.tp_cd = 0.0
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F3))
+    x0, y0 = p.x, p.y
+    g._tp_click((x0 + 500 - g.cam[0], y0 + 500 - g.cam[1]))
+    check("клик вне квадрата 5x5 — «СЛИШКОМ ДАЛЕКО», прыжка нет",
+          g.tp_sel and abs(p.x - x0) < 1e-6)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+
+    # --- 9) перезарядка блокирует F3; без билда навыка нет ---
+    p.tp_cd = TP_CD          # прыгали только что — перезарядка идёт
+    check("F3 на перезарядке не открывает выбор",
+          not g._tp_open(p))
+    p.tp_cd = 0.0
+    check("консоль «телепорт» открывает выбор БЕЗ билда и кулдауна",
+          g._con_execute("телепорт") is None and g.tp_sel)
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
+    t2 = Tank(0, 0, 0, "medium", "medium", COL)
+    check("танк без билда ТЕЛЕПОРТ не открывает выбор",
+          not g._tp_open(t2))
+    check("новый раунд закрывает выбор телепорта",
+          (setattr(g, "tp_sel", True), g._reset_round(),
+           not g.tp_sel and (g.tp_cx, g.tp_cy) == (0, 0))[-1])
+
+    # --- 10) бот прыгает от летящего снаряда, увеличивая дистанцию ---
+    b0 = g.bots[0]
+    b0.tp_on = True
+    triggered = False
+    for _try in range(6):
+        sx, sy = g.arena.free_spot()
+        b0.x, b0.y = sx, sy
+        jumped = False
+        for k8 in range(8):
+            a = k8 * math.pi / 4.0
+            bx = b0.x + math.cos(a) * 60.0
+            by = b0.y + math.sin(a) * 60.0
+            bul = Bullet(bx, by, math.degrees(a + math.pi), g.player)
+            g.bullets = [bul]
+            b0.tp_cd = 0.0
+            d0 = math.hypot(b0.x - bx, b0.y - by)
+            if g._bot_tp_evade(b0, g.player):
+                d1 = math.hypot(b0.x - bx, b0.y - by)
+                check("бот уходит прыжком от снаряда (дистанция %d -> %d)"
+                      % (d0, d1), d1 > d0 and b0.tp_cd == TP_CD)
+                jumped = True
+                break
+        g.bullets = []
+        if jumped:
+            triggered = True
+            break
+    check("бот-ТЕЛЕПОРТ прыгает от летящего в него снаряда", triggered)
+    b0.tp_cd = 0.0
+    check("без угроз бот не дёргается",
+          not g._bot_tp_evade(b0, g.player) and b0.tp_cd == 0.0)
+    b0.hp = b0.max_hp * 0.3
+    g.player.x, g.player.y = b0.x + 300.0, b0.y
+    d0 = math.hypot(g.player.x - b0.x, g.player.y - b0.y)
+    jumped = g._bot_tp_evade(b0, g.player)
+    d1 = math.hypot(g.player.x - b0.x, g.player.y - b0.y)
+    check("подбитый бот телепортируется от чужака подальше",
+          (not jumped) or d1 > d0)
+    b0.hp = b0.max_hp
+
+
 if __name__ == "__main__":
     pygame.init()
     test_maps()
@@ -5585,6 +5825,7 @@ if __name__ == "__main__":
     test_v312_nitro()
     test_v313_fullscreen()
     test_v314_airdrop()
+    test_v315_teleport()
     test_bigmap()
     test_points()
     test_score_table()

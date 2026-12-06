@@ -551,6 +551,10 @@ class BotAI:
                 and p.alive and dist > 480
                 and t.hp > NITRO_HP_COST + 5):
             game._use_nitro(t)
+        # v3.15: ТЕЛЕПОРТ — бот уходит прыжком от летящего снаряда или
+        # когда подбит и чужак рядом (выбор клетки — в game._bot_tp_evade)
+        if t.tp_on and t.tp_cd <= 0:
+            game._bot_tp_evade(t, p)
 
     def _choose_direction(self, game, ang_to, dist):
         """Выбор направления: ремонт / бонус / фланг / дистанция."""

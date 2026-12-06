@@ -24,7 +24,8 @@ from settings import (CHASSIS, HULL, WEAPONS, PERKS, ELEMENTS, CURSES, BLESSINGS
                       WALL_TIER_ORDER, WALL_CARRY, WALL_BONUS_GIVE,
                       GHOST_ALPHA, GHOST_SELF_ALPHA,
                       GHOST_VISIBLE_TIME, GHOST_CLOAK_TIME,
-                      NITRO_SPEED_MULT, NITRO_ARMOR_DOWN, NITRO_CD)
+                      NITRO_SPEED_MULT, NITRO_ARMOR_DOWN, NITRO_CD,
+                      TP_CD)
 from bullet import Bullet, ELEMENT_COLORS
 
 # уникальный номер команды для каждого танка по умолчанию (FFA — все чужие);
@@ -147,6 +148,11 @@ class Tank:
         self.nitro_t = 0.0
         self.nitro_cd = 0.0
         self._nitro_was_on = False  # форсаж горел на прошлом тике (для кулдауна)
+        # v3.15: «ТЕЛЕПОРТ» (билд) — прыжок по F3 с ВЫБОРОМ точки в
+        # квадрате 5x5 плиток вокруг танка (сам выбор живёт в Game,
+        # там же замер мира); tp_cd — перезарядка навыка
+        self.tp_on = False
+        self.tp_cd = 0.0
         # v3.0: ТИП СНАРЯДА (std/he/ap/fire) — чем стреляет главное орудие;
         # у игрока выбирается в ангаре, ботам выдаётся случайный
         self.shell_type = shell_type if shell_type in SHELL_TYPES else "std"
@@ -590,6 +596,7 @@ class Tank:
             self.nitro_cd = NITRO_CD   # форсаж сгорел — пошла перезарядка
         self._nitro_was_on = self.nitro_t > 0.0
         self.nitro_cd = max(0.0, self.nitro_cd - dt)
+        self.tp_cd = max(0.0, self.tp_cd - dt)   # v3.15: ТЕЛЕПОРТ
         was_frozen = self.frozen_t > 0
         self.frozen_t = max(0.0, self.frozen_t - dt)
         if was_frozen and self.frozen_t <= 0.0:
