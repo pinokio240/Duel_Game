@@ -46,6 +46,7 @@ from settings import (SCREEN_W, SCREEN_H, FPS, TITLE, COL_TEXT, COL_DIM,
                       NITRO_SPEED_MULT, NITRO_TIME, NITRO_CD,
                       NITRO_HP_COST, NITRO_ARMOR_DOWN,
                       TP_CELL, TP_SIDE, TP_RANGE_TILES, TP_CD,
+                      MAGNET_RADIUS, MAGNET_TIME, MAGNET_CD, MAGNET_PULL,
                       TUNNEL_W, TUNNEL_H, TUNNEL_CLEAR, TUNNEL_PBR,
                       COCKPIT_ZOOM, COCKPIT_LIFT,
                       AIR_INTERVAL, AIR_MAX, AIR_FALL_T, AIR_LOOT,
@@ -1047,6 +1048,8 @@ class Game:
                 t.nitro_on = True
             elif item == "tp":                   # v3.15: «Телепорт» — навык-прыжок
                 t.tp_on = True
+            elif item == "magnet":               # v3.16: «Магнит» — навык-притяжение
+                t.magnet_on = True
         for buff, val in bd.get("buffs", {}).items():
             setattr(t, buff, val)
         for mod, val in bd.get("mods", {}).items():   # v3.0: «Стройка века»
@@ -1398,6 +1401,8 @@ class Game:
             elif k == pygame.K_F3:
                 # v3.15: ТЕЛЕПОРТ (билд) — открыть выбор клетки прыжка
                 self._tp_open(self.player)
+            elif k == pygame.K_F4:
+                self._use_magnet(self.player)   # v3.16: МАГНИТ (билд)
             elif k == pygame.K_RETURN and not self.player.alive:
                 self._spec_control()   # v3.9: СЕСТЬ ЗА БОТА после своей смерти
         elif self.state == "pause":
@@ -2485,6 +2490,74 @@ class Game:
         self.sounds.play("pickup")
         return True
 
+    # ================= МАГНИТ (v3.16, билд, F4) =================
+    def _use_magnet(self, t, force=False):
+        """v3.16: МАГНИТ (F4, билд; ботам тоже достаётся) — на MAGNET_TIME
+        сек включает ПОЛЕ ПРИТЯЖЕНИЯ: все ЛЕЖАЩИЕ бонусы и ЯЩИКИ авиазброса
+        в радиусе MAGNET_RADIUS стягиваются к танку (логика в _magnet_step).
+        МИНЫ НЕ ТЯНУТ (опасно!), падающие с неба ящики ждут посадки.
+        Перезарядка MAGNET_CD сек. force=True — консоль, без билда."""
+        if t is None or not t.alive or self.state != "fight":
+            return False
+        if not force and (not t.magnet_on or t.magnet_t > 0
+                          or t.magnet_cd > 0):
+            return False
+        t.magnet_t = MAGNET_TIME
+        t.magnet_cd = MAGNET_CD
+        self.effects.float_text(t.x, t.y - 60, "МАГНИТ!", (110, 255, 170))
+        self.effects.ring(t.x, t.y, (110, 255, 170), MAGNET_RADIUS, 0.5)
+        if t is self.player:
+            self.effects.shake(2, 0.12)
+        self.sounds.play("ric")
+        return True
+
+    def _magnet_step(self, dt):
+        """v3.16: пока поле МАГНИТА горит — стягиваем к танку все ЛЕЖАЩИЕ
+        бонусы и ящики авиазброса в радиусе MAGNET_RADIUS. Скорость
+        пропорциональна дистанции (дальние летят быстрее), сквозь стену
+        бонус затянуть нельзя (упрётся в край). Падающие с неба ящики
+        ждут посадки, мины (отдельный список) не трогаем вовсе."""
+        for t in self.tanks:
+            if not t.alive or t.magnet_t <= 0:
+                continue
+            for pu in self.powerups:
+                if getattr(pu, "is_airdrop", False) and not pu.landed():
+                    continue          # парашют ещё в воздухе — не тянет
+                dx, dy = t.x - pu.x, t.y - pu.y
+                d = math.hypot(dx, dy)
+                if d < 1 or d > MAGNET_RADIUS:
+                    continue
+                step = max(150.0, d * MAGNET_PULL) * dt
+                if step > d:          # не проносим сквозь танк
+                    step = d
+                nx = pu.x + dx / d * step
+                ny = pu.y + dy / d * step
+                if self.arena.circle_collides(nx, ny, 12):
+                    continue          # упёрлось в стену — ждёт объезда
+                pu.x, pu.y = nx, ny
+
+    def _draw_magnet(self, surf, ox, oy):
+        """v3.16: визуал поля МАГНИТА: пульсирующие кольца вокруг танка
+        и неоновые «тросы» к каждому стягиваемому бонусу/ящику."""
+        col = (110, 255, 170)
+        for t in self.tanks:
+            if not t.alive or t.magnet_t <= 0:
+                continue
+            x, y = int(t.x + ox), int(t.y + oy)
+            pulse = 0.9 + 0.1 * math.sin(t.magnet_t * 12.0)
+            pygame.draw.circle(surf, col, (x, y),
+                               int(MAGNET_RADIUS * pulse), 2)
+            pygame.draw.circle(surf, col, (x, y),
+                               int(MAGNET_RADIUS * 0.7), 1)
+            for pu in self.powerups:
+                if getattr(pu, "is_airdrop", False) and not pu.landed():
+                    continue
+                d = math.hypot(t.x - pu.x, t.y - pu.y)
+                if 1 < d <= MAGNET_RADIUS:
+                    pygame.draw.line(surf, col,
+                                     (int(pu.x + ox), int(pu.y + oy)),
+                                     (x, y), 1)
+
     # ================= ТЕЛЕПОРТ (v3.15, билд, F3) =================
     def _tp_center(self, x, y):
         """Центр клетки сетки пола (шаг TP_CELL), в которой лежит точка."""
@@ -2775,18 +2848,29 @@ class Game:
         # v3.14: АВИАЗБРОС — раз в ~AIR_INTERVAL на карту падает ящик
         # с сюрпризом (не больше AIR_MAX одновременно). Точка видна на
         # миникарте СРАЗУ — все едут встречать парашют.
+        self._magnet_step(dt)   # v3.16: поле МАГНИТА стягивает бонусы
         self.air_t -= dt
         if self.air_t <= 0:
             self.air_t = AIR_INTERVAL * random.uniform(0.75, 1.25)
             n_air = sum(1 for pu in self.powerups
                         if getattr(pu, "is_airdrop", False))
+            # v3.16 по просьбе игрока («чтобы с аирдропа падало 2
+            # способности») СБРОС ПРИНОСИТ ДВА ЯЩИКА — два парашюта рядом,
+            # в каждом свой сюрприз. Лимит AIR_MAX уважаем: влезает второй
+            # — падает пара, если на карте уже тесно — один.
             if n_air < AIR_MAX:
-                x, y = self.arena.free_spot(
-                    avoid=tuple((t.x, t.y) for t in self.tanks if t.alive))
+                avoid = [(t.x, t.y) for t in self.tanks if t.alive]
+                x, y = self.arena.free_spot(avoid=tuple(avoid))
                 self.powerups.append(Airdrop(x, y, AIR_FALL_T))
                 self.effects.float_text(x, y - 70, "АВИАЗБРОС!", COL_GOLD)
                 self.effects.ring(x, y, COL_GOLD, 60, 0.5)
                 self.sounds.play("ric")
+                n_air += 1
+                if n_air < AIR_MAX:
+                    x2, y2 = self.arena.free_spot(
+                        avoid=tuple(avoid + [(x, y)]))
+                    self.powerups.append(Airdrop(x2, y2, AIR_FALL_T))
+                    self.effects.ring(x2, y2, COL_GOLD, 60, 0.5)
         for pu in self.powerups[:]:
             # v3.14: ящик обновляем и ловим момент ПРИЗЕМЛЕНИЯ («пуф»)
             is_air = getattr(pu, "is_airdrop", False)
@@ -2872,6 +2956,9 @@ class Game:
                     else:
                         t.draw(self.world, ox, oy)    # призрак — тусклый контур
             self.effects.draw(self.world, ox, oy)
+            # v3.16: поле МАГНИТА — кольца и «тросы» притяжения поверх мира
+            if any(t.alive and t.magnet_t > 0 for t in self.tanks):
+                self._draw_magnet(self.world, ox, oy)
             # v3.15: квадрат выбора точки ТЕЛЕПОРТА поверх мира
             if self.tp_sel and self.state == "fight":
                 self._draw_tp_grid(self.world, ox, oy)
@@ -3094,7 +3181,7 @@ class Game:
         sub = get_font(30, bold=False).render("танковая дуэль", True, COL_GOLD)
         self.screen.blit(sub, sub.get_rect(center=(SCREEN_W / 2, 235)))
         lines = [
-            "W/S — вперёд и назад   A/D — поворот   Пробел — выстрел   F1 — НИТРО   F2 — ВИД БАШНИ   F3 — ТЕЛЕПОРТ   F11 / ALT+ENTER — ВО ВЕСЬ ЭКРАН",
+            "W/S — вперёд и назад   A/D — поворот   Пробел — выстрел   F1 — НИТРО   F2 — ВИД БАШНИ   F3 — ТЕЛЕПОРТ   F4 — МАГНИТ   F11 / ALT+ENTER — ВО ВЕСЬ ЭКРАН",
             "E — ОКНО ПРИКАЗОВ: 1 ДЕРЖАТЬ · 2 ЗА МНОЙ · 3 ПРИКРЫВАЙ · 4 В АТАКУ · 5 К ТОЧКЕ · 6 ОТСТУПАЙ · 7 ПО МОЕЙ ЦЕЛИ · 8 СВОБОДНО",
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
@@ -3202,7 +3289,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.15 · ТЕЛЕПОРТ", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.16 · МАГНИТ", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -4067,17 +4154,24 @@ class Game:
             True, COL_GOLD)
         self.screen.blit(t, t.get_rect(center=(SCREEN_W / 2, y - 26)))
         # v3.10: билдов стало 12 (13 плиток с «НЕТ») — если ряд не влезает,
-        # шрифт плиток ужимается (13 -> 11); меряем по САМОЙ длинной
-        # подписи (выбранный КАМИКАДЗЕ с формой)
-        gap = 10
+        # шрифт плиток ужимается (13 -> 10); v3.16: билдов 16 (17 плиток) —
+        # если и на 10 не влезает, ВТОРОЙ ПРОХОД ужает зазор и поля плиток
+        gap, pad = 10, 18
         names = ["НЕТ"] + [
             (BUILDS[k]["name"] + ": КРУГ") if k == "kamikaze"
             else BUILDS[k]["name"] for k in BUILD_KEYS]
+
+        def _row_w(fs, gp, pd):
+            return sum(get_font(fs).size(nm)[0] + pd for nm in names) \
+                + gp * (len(names) - 1)
         fsize = 13
-        while fsize > 10 and sum(
-                get_font(fsize).size(nm)[0] + 18 for nm in names) \
-                + gap * (len(names) - 1) > SCREEN_W - 24:
+        while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
             fsize -= 1
+        if _row_w(fsize, gap, pad) > SCREEN_W - 24:
+            gap, pad = 6, 12   # второй проход: теснее, шрифт не мельчает
+            fsize = 13
+            while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+                fsize -= 1
         f = get_font(fsize)
         btns = [(f.render("НЕТ", True,
                           COL_TEXT if self.sel_build is None else COL_DIM), None)]
@@ -4088,11 +4182,11 @@ class Game:
                 nm += ": %s" % ("КРУГ" if self.kami_circle else "ВЕЕР")
             btns.append((f.render(nm, True,
                                   COL_TEXT if sel else COL_DIM), i))
-        total = sum(im.get_width() + 18 for im, _ in btns) + gap * (len(btns) - 1)
+        total = sum(im.get_width() + pad for im, _ in btns) + gap * (len(btns) - 1)
         bx = SCREEN_W / 2 - total / 2.0
         hov_any, hov_bd = False, None
         for im, i in btns:
-            r = pygame.Rect(bx, y - 13, im.get_width() + 18, 26)
+            r = pygame.Rect(bx, y - 13, im.get_width() + pad, 26)
             sel = (i == self.sel_build)
             hov = r.collidepoint(self._mouse)
             if hov:
@@ -4585,6 +4679,13 @@ class Game:
                 sfx.append("ТЕЛЕПОРТ: ПЕРЕЗАРЯДКА %.1f" % t.tp_cd)
             else:
                 sfx.append("ТЕЛЕПОРТ ГОТОВ (F3)")
+        if t.magnet_on:                        # v3.16: «Магнит»
+            if t.magnet_t > 0:
+                sfx.append("МАГНИТ: ТЯНЕТ %.0f с" % t.magnet_t)
+            elif t.magnet_cd > 0:
+                sfx.append("МАГНИТ: ПЕРЕЗАРЯДКА %.1f" % t.magnet_cd)
+            else:
+                sfx.append("МАГНИТ ГОТОВ (F4)")
         if t.shield_t > 0:
             sfx.append("ЩИТ %.0f" % t.shield_t)
         # ЛАЗЕРНЫЙ ВЕЕР: лазер + веер вместе — лучи веером
@@ -5022,7 +5123,7 @@ class Game:
     def _con_candidates(self):
         """Все слова, которые понимает консоль: команды, предметы, цели."""
         base = (["помощь", "список", "хп", "убить", "ждать", "сброс",
-                 "счёт", "очистить", "экран", "телепорт"]
+                 "счёт", "очистить", "экран", "телепорт", "магнит"]
                 + list(self._con_reg.keys()) + list(self._CON_TARGETS))
         return sorted(set(base))
 
@@ -5164,6 +5265,7 @@ class Game:
                 "  экран — во весь экран и обратно (F11 / ALT+ENTER)",
                 "  ящик — авиасброс с сюрпризом (клик по карте)",
                 "  телепорт — выбор клетки 5х5 и прыжок (F3 / билд ТЕЛЕПОРТ)",
+                "  магнит — притянуть всё вокруг (F4 / билд МАГНИТ)",
                 "  список — все предметы · очистить — убрать этот текст",
                 "КОМУ: Игрок / Я / Бот / Бот2..5 / Союзник(2,3,4) / Босс / Все / число",
                 "(в командах Бот — это только ЧУЖАКИ, союзники — Союзник/Союзник2/3/4)",
@@ -5203,6 +5305,17 @@ class Game:
                 self._con_say("ТЕЛЕПОРТ: выбери клетку квадрата 5х5 —"
                               " стрелки/WASD или клик, ПРОБЕЛ — прыгнуть,"
                               " ESC — отмена. Мир замер.")
+            return
+        if parts[0] == "магнит":     # v3.16: притянуть всё вокруг
+            if self.state != "fight" or self.player is None \
+                    or not self.player.alive:
+                self._con_say("Магнит — только в бою и живым.")
+            elif self._use_magnet(self.player, force=True):
+                self._con_say("МАГНИТ: все бонусы и ящики в радиусе %d px"
+                              " летят к вам (%g с)." % (MAGNET_RADIUS,
+                                                        MAGNET_TIME))
+            else:
+                self._con_say("Магнит уже тянет или перезаряжается")
             return
         if parts[0] == "сброс":
             if self.state in ("intro", "fight", "round_end", "pause"):
@@ -5301,10 +5414,20 @@ class Game:
                                     (255, 90, 90))
             return
         if kind == "crate":      # v3.14: консольный ящик тоже ПАДАЕТ С НЕБА
+            # v3.16: сброс ПАРОЙ — как настоящий авиазброс
             self.powerups.append(Airdrop(wx, wy, AIR_FALL_T))
             self.effects.float_text(wx, wy - 40, "СБРОШЕН — ЖДИ ПАРАШЮТ",
                                     PU_INFO["crate"]["color"])
             self.sounds.play("ric")
+            for dx2, dy2 in ((110, 0), (-110, 0), (0, 110), (0, -110)):
+                px2, py2 = wx + dx2, wy + dy2
+                if not self.arena.circle_collides(px2, py2, 26) \
+                        and 26 < px2 < self.arena.w - 26 \
+                        and 26 < py2 < self.arena.h - 26:
+                    self.powerups.append(Airdrop(px2, py2, AIR_FALL_T))
+                    self.effects.ring(px2, py2,
+                                      PU_INFO["crate"]["color"], 60, 0.5)
+                    break
             return
         self.powerups.append(PowerUp(wx, wy, kind))
         self.effects.burst(wx, wy, PU_INFO[kind]["color"], 10, 150, 0.4, 3)

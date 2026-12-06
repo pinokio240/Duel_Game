@@ -61,6 +61,10 @@ g._cam_snap()
 # (правая-центральная зона кадра: левее — панель HUD, ниже-правее миникарта)
 g.powerups.append(Airdrop(g.cam[0] + 520, g.cam[1] + 240, 1.2))
 g.powerups.append(Airdrop(g.cam[0] + 780, g.cam[1] + 360, 0.0))
+# v3.16 постановка: МАГНИТ — поле у игрока тянет лежащий ящик
+# (пульсирующие кольца и неоновые «тросы» к бонусам в радиусе)
+g.player.magnet_on = True
+g.player.magnet_t = 2.0
 g.draw()
 out = "/home/z/my-project/tool-results/ffa.png"
 pygame.image.save(g.screen, out)

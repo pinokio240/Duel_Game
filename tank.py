@@ -153,6 +153,12 @@ class Tank:
         # там же замер мира); tp_cd — перезарядка навыка
         self.tp_on = False
         self.tp_cd = 0.0
+        # v3.16: «МАГНИТ» (билд) — поле притяжения по F4: magnet_t > 0 —
+        # поле тянет ЛЕЖАЩИЕ бонусы и ящики авиазброса (логика стягивания
+        # в game._magnet_step); magnet_cd — перезарядка навыка
+        self.magnet_on = False
+        self.magnet_t = 0.0
+        self.magnet_cd = 0.0
         # v3.0: ТИП СНАРЯДА (std/he/ap/fire) — чем стреляет главное орудие;
         # у игрока выбирается в ангаре, ботам выдаётся случайный
         self.shell_type = shell_type if shell_type in SHELL_TYPES else "std"
@@ -597,6 +603,8 @@ class Tank:
         self._nitro_was_on = self.nitro_t > 0.0
         self.nitro_cd = max(0.0, self.nitro_cd - dt)
         self.tp_cd = max(0.0, self.tp_cd - dt)   # v3.15: ТЕЛЕПОРТ
+        self.magnet_t = max(0.0, self.magnet_t - dt)   # v3.16: МАГНИТ
+        self.magnet_cd = max(0.0, self.magnet_cd - dt)
         was_frozen = self.frozen_t > 0
         self.frozen_t = max(0.0, self.frozen_t - dt)
         if was_frozen and self.frozen_t <= 0.0:

@@ -13,7 +13,7 @@ v3.2: ШТУРМ — защитники держатся точки, строя�
 import math
 import random
 from settings import (CHASSIS, HULL, WEAPONS, PERKS, ELEMENTS, DIFF_PRESETS,
-                      ASSAULT_POINT_R, NITRO_HP_COST)
+                      ASSAULT_POINT_R, NITRO_HP_COST, MAGNET_RADIUS)
 
 # сколько какой бонус стоит для бота (чем больше — тем охотнее едет)
 PU_VALUE = {
@@ -555,6 +555,16 @@ class BotAI:
         # когда подбит и чужак рядом (выбор клетки — в game._bot_tp_evade)
         if t.tp_on and t.tp_cd <= 0:
             game._bot_tp_evade(t, p)
+        # v3.16: МАГНИТ — бот притягивает бонусы/ящики, когда те рядом,
+        # но не вплотную (тащить их ездой дольше, чем стянуть полем)
+        if t.magnet_on and t.magnet_t <= 0 and t.magnet_cd <= 0:
+            for pu in game.powerups:
+                if getattr(pu, "is_airdrop", False) and not pu.landed():
+                    continue          # падающий ящик — не трогаем
+                d = math.hypot(pu.x - t.x, pu.y - t.y)
+                if t.radius + 40 < d < MAGNET_RADIUS:
+                    game._use_magnet(t)
+                    break
 
     def _choose_direction(self, game, ang_to, dist):
         """Выбор направления: ремонт / бонус / фланг / дистанция."""

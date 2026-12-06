@@ -1736,9 +1736,9 @@ def test_builds_v29():
     class _Snd:
         def play(self, *a, **k): pass
 
-    # ----- каталог билдов: ПЯТНАДЦАТЬ штук (v3.10: +КОНУС/ВОЛНА, v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ) -----
-    check("в игре ПЯТНАДЦАТЬ билдов (v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ)",
-          len(BUILDS) == 15 and len(BUILD_KEYS) == 15)
+    # ----- каталог билдов: ШЕСТНАДЦАТЬ штук (v3.10: +КОНУС/ВОЛНА, v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ) -----
+    check("в игре ШЕСТНАДЦАТЬ билдов (v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ)",
+          len(BUILDS) == 16 and len(BUILD_KEYS) == 16)
     check("КАМИКАДЗЕ: 3 волны по 25, урон x1.30, одноразовый и ТОЛЬКО билд",
           BUILD_KEYS.index("kamikaze") == 9
           and BUILDS["kamikaze"]["items"] == {"kamikaze": 1}
@@ -1841,9 +1841,9 @@ def test_builds_v29():
     g2.state = "select"
     g2.draw()
     zones = [r for r, kd, d in g2._click_zones if kd == "build"]
-    check("в ангаре 16 кнопок билдов («НЕТ» + 15,"
-          " v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ)",
-          len(zones) == 16)
+    check("в ангаре 17 кнопок билдов («НЕТ» + 16,"
+          " v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ)",
+          len(zones) == 17)
     z0 = next(r for r, kd, d in g2._click_zones
               if kd == "build" and d == 0)
     g2.on_click(z0.center)
@@ -5424,8 +5424,8 @@ def test_v314_airdrop():
     from arena import Arena, EMPTY_VARIANT
 
     # --- каталог: константы и что ящик не выпадает как обычный бонус ---
-    check("константы АВИАЗБРОСА: ~24 с, до 2 ящиков, падение 2.2 с",
-          AIR_INTERVAL == 24.0 and AIR_MAX == 2 and AIR_FALL_T == 2.2)
+    check("константы АВИАЗБРОСА: ~24 с, до 4 ящиков (v3.16: сброс парой), падение 2.2 с",
+          AIR_INTERVAL == 24.0 and AIR_MAX == 4 and AIR_FALL_T == 2.2)
     check("внутри ящика бывает %d бонуса, и ящика там НЕТ" % len(AIR_LOOT),
           len(AIR_LOOT) == 15 and "crate" not in AIR_LOOT
           and all(k in PU_INFO for k in AIR_LOOT))
@@ -5447,8 +5447,11 @@ def test_v314_airdrop():
     g.air_t = 0.01
     g._powerups_step(0.02)
     crates = [pu for pu in g.powerups if getattr(pu, "is_airdrop", False)]
-    check("вышел таймер — ящик упал на карту (и точка объявлена)",
-          len(crates) == 1 and not crates[0].landed())
+    check("вышел таймер — сброс принёс ПАРУ ящиков (v3.16: 2 способности)",
+          len(crates) == 2
+          and not crates[0].landed() and not crates[1].landed())
+    # второй ящик пары убираем — его поведение проверят лимит-тесты ниже
+    g.powerups.remove(crates[1])
 
     # пока падает — взять НЕЛЬЗЯ даже наехав на точку
     px0, py0 = g.player.x, g.player.y
@@ -5481,7 +5484,8 @@ def test_v314_airdrop():
           len(g.powerups) == before - 1
           and abs(g.player.hp - (10.0 + PU_REPAIR_HP)) < 1e-6)
 
-    # --- лимит: не больше AIR_MAX ящиков, обычный кап их не считает ---
+    # --- лимит: не больше AIR_MAX ящиков (v3.16: сброс уважает кап —
+    # влезает второй — падает пара, тесно — один); обычный кап не считает ---
     g.player.x, g.player.y = 2400, 1400        # игрок далеко от точек
     g.powerups.clear()
     g.powerups.append(Airdrop(500, 500, 0.0))
@@ -5489,8 +5493,16 @@ def test_v314_airdrop():
     g.powerup_t = 99.0           # обычный бонус не мешает
     g.air_t = 0.01
     g._powerups_step(0.02)
-    check("на карте не бывает больше %d ящиков" % AIR_MAX,
-          sum(1 for pu in g.powerups if getattr(pu, "is_airdrop", False)) == 2)
+    check("2 ящика на карте + сброс парой = не больше %d" % AIR_MAX,
+          sum(1 for pu in g.powerups if getattr(pu, "is_airdrop", False)) == 4)
+    g.powerups.clear()
+    g.powerups.append(Airdrop(500, 500, 0.0))
+    g.powerups.append(Airdrop(600, 500, 0.0))
+    g.powerups.append(Airdrop(700, 500, 0.0))
+    g.air_t = 0.01
+    g._powerups_step(0.02)
+    check("3 ящика на карте — сброс дожимает кап ОДНИМ (не переливает)",
+          sum(1 for pu in g.powerups if getattr(pu, "is_airdrop", False)) == 4)
     g.powerups.clear()
     for i in range(POWERUP_MAX):
         g.powerups.append(PowerUp(1200 + i * 60, 200, "repair"))
@@ -5519,14 +5531,17 @@ def test_v314_airdrop():
     g2._con_do_place((400, 400))
     g2.cam[0], g2.cam[1] = cam0              # камера — список, вернули как было
     placed = [pu for pu in g2.powerups if getattr(pu, "is_airdrop", False)]
-    check("клик: консольный ящик ТОЖЕ падает с парашютом",
-          len(placed) == 1 and not placed[0].landed())
+    check("клик: консольный сброс ТОЖЕ ПАРОЙ и падает с парашютом (v3.16)",
+          len(placed) == 2
+          and not placed[0].landed() and not placed[1].landed())
 
     # --- боты: ценят ящик и едут за ним ---
     check("бот ценит ящик (PU_VALUE crate=2.0)", PU_VALUE.get("crate") == 2.0)
     bot = g2.bots[0]
     bot.x, bot.y = 700, 400
     g2.player.x, g2.player.y = 2400, 1400      # чужак далеко — не перехватит
+    g2.powerups.clear()      # v3.16: консольный сброс был ПАРОЙ — чистим,
+                             # чтобы бот выбирал НАШ ящик, а не ближний из пары
     airdrop = Airdrop(900, 400, 0.0)           # лежит в 200 px от бота
     g2.powerups.append(airdrop)
     ai = BotAI(bot, 2)
@@ -5572,19 +5587,28 @@ def test_v315_teleport():
     check("константы ТЕЛЕПОРТ: плитка 48, квадрат 5x5 (±2), перезарядка 12 с",
           TP_CELL == 48 and TP_SIDE == 5 and TP_RANGE_TILES == 2
           and abs(TP_CD - 12.0) < 1e-9)
-    # панель ангара: 16 плиток (НЕТ + 15 билдов) влезают в экран
-    gap = 10
+    # панель ангара: 17 плиток (НЕТ + 16 билдов) влезают в экран
+    # (v3.16: двухпроходное ужимание — как в game._build_panel:
+    # сначала шрифт 13..10, если не влезло — ужаются зазор и поля)
+    gap, pad = 10, 18
     names = ["НЕТ"] + [(BUILDS[k]["name"] + ": КРУГ") if k == "kamikaze"
                        else BUILDS[k]["name"] for k in BUILD_KEYS]
+
+    def _row_w(fs, gp, pd):
+        return sum(get_font(fs).size(nm)[0] + pd for nm in names) \
+            + gp * (len(names) - 1)
     fsize = 13
-    while fsize > 10 and sum(get_font(fsize).size(nm)[0] + 18
-                             for nm in names) \
-            + gap * (len(names) - 1) > SCREEN_W - 24:
+    while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
         fsize -= 1
-    width = sum(get_font(fsize).size(nm)[0] + 18 for nm in names) \
-        + gap * (len(names) - 1)
-    check("панель ангара: 16 плиток влезают в экран (шрифт %d)" % fsize,
-          width <= SCREEN_W - 24, "(%d px)" % width)
+    if _row_w(fsize, gap, pad) > SCREEN_W - 24:
+        gap, pad = 6, 12
+        fsize = 13
+        while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+            fsize -= 1
+    check("панель ангара: 17 плиток влезают в экран (шрифт %d, зазор %d)"
+          % (fsize, gap),
+          _row_w(fsize, gap, pad) <= SCREEN_W - 24,
+          "(%d px)" % _row_w(fsize, gap, pad))
 
     # --- 2) билд доезжает до танка, F3 открывает и закрывает выбор ---
     g = Game()
@@ -5781,6 +5805,179 @@ def test_v315_teleport():
     b0.hp = b0.max_hp
 
 
+def test_v316_magnet():
+    """v3.16 «МАГНИТ» — две новости: 1) авиазброс приносит ДВА ящика
+    (просьба игрока «сделай так чтоб с аирдропа падало 2 способности
+    а не 1» — пара проверена в test_v314_airdrop); 2) СВОЯ ИДЕЯ —
+    16-й билд МАГНИТ (F4): поле притяжения стягивает ЛЕЖАЩИЕ бонусы
+    и ящики авиазброса к танку (мины не трогает, падающие с неба ждут
+    посадки), перезарядка 14 с; боты пользуются сами; консоль «магнит»
+    — force без билда."""
+    import pygame
+    from game import Game
+    from settings import (MAGNET_RADIUS, MAGNET_TIME, MAGNET_CD, MAGNET_PULL,
+                          PU_REPAIR_HP, BUILD_KEYS, BUILDS, SCREEN_W)
+    from powerup import Airdrop, PowerUp, PU_INFO
+    from arena import Arena, EMPTY_VARIANT
+    from bot import BotAI
+
+    # --- каталог: константы билда ---
+    check("МАГНИТ — 16-й билд (индекс 15), в бонусах на карте НЕ появляется",
+          BUILD_KEYS.index("magnet") == 15
+          and BUILDS["magnet"]["items"] == {"magnet": 1}
+          and "F4" in BUILDS["magnet"]["desc"]
+          and "magnet" not in PU_INFO)
+    check("константы МАГНИТ: радиус 360, поле 3 с, перезарядка 14 с",
+          MAGNET_RADIUS == 360 and MAGNET_TIME == 3.0
+          and MAGNET_CD == 14.0 and MAGNET_PULL == 2.4)
+
+    # --- билд доезжает до танка, F4 включает поле, HUD показывает ---
+    g = Game()
+    g.state = "fight"
+    g._fake_keys = FakeKeys(())
+    g._reset_round()
+    g.ais = []
+    g.arena = Arena(EMPTY_VARIANT)   # пустая карта — ни одной стены
+    g.arena.set_dynamic([])
+    # фиксируем игрока В ЦЕНТРЕ: спавн от прежней арены мог оказаться у
+    # края, где притяжение упирается в краевую стену
+    g.player.x, g.player.y = g.arena.w / 2.0, g.arena.h / 2.0
+    g.sel_build = BUILD_KEYS.index("magnet")
+    g._apply_build(g.player)
+    check("билд МАГНИТ выдаёт навык танку", g.player.magnet_on)
+    check("F4 включает поле: время 3 с, кулдаун 14 с",
+          g._use_magnet(g.player)
+          and abs(g.player.magnet_t - MAGNET_TIME) < 1e-9
+          and abs(g.player.magnet_cd - MAGNET_CD) < 1e-9)
+    check("HUD: «МАГНИТ: ТЯНЕТ» пока поле горит",
+          "МАГНИТ: ТЯНЕТ" in " ".join(g._status_tags(g.player)))
+    mt = g.player.magnet_t
+    check("повторный F4 на горящем поле молчит",
+          not g._use_magnet(g.player) and g.player.magnet_t == mt)
+
+    # «Пустырь» не пустой — стены есть, поэтому направления тяги ищем
+    # заранее: только те, где ВСЯ прямая от танка чиста (иначе бонус
+    # честно упрётся в стену — сквозь неё поле не тащит)
+
+    def _clear_dir(px, py, dist, skip_ang=None):
+        """Первое чистое направление: возвращает (tx, ty) на dist px."""
+        for k8 in range(24):
+            a = k8 * math.pi / 12.0
+            if skip_ang is not None and abs(
+                    (a - skip_ang + math.pi) % (2 * math.pi) - math.pi) < 0.6:
+                continue
+            tx = px + math.cos(a) * dist
+            ty = py + math.sin(a) * dist
+            if not (60 < tx < g.arena.w - 60 and 60 < ty < g.arena.h - 60):
+                continue
+            clear = True
+            for i in range(1, 41):
+                k = i / 40.0
+                if g.arena.circle_collides(px + (tx - px) * k,
+                                           py + (ty - py) * k, 14):
+                    clear = False
+                    break
+            if clear:
+                return tx, ty, a
+        return px + dist, py, 0.0   # не должно случиться на карте игры
+
+    # --- притяжение: бонус в 300 px дотянут и подобран за такт ---
+    g.player.hp = 10.0
+    bx, by, _a0 = _clear_dir(g.player.x, g.player.y, 300)
+    pu = PowerUp(bx, by, "repair")
+    g.powerups.append(pu)
+    g.powerup_t = 99.0               # обычный спавн молчит
+    g.air_t = 99.0                   # авиазброс молчит
+    g._powerups_step(0.5)
+    check("МАГНИТ: бонус в 300 px дотянут и подобран (+%d HP)"
+          % PU_REPAIR_HP,
+          pu not in g.powerups
+          and abs(g.player.hp - (10.0 + PU_REPAIR_HP)) < 1e-6)
+
+    # --- падающий ящик НЕ тянется, лежащий летит к танку ---
+    g.powerups.clear()
+    g.player.magnet_t = 0.0
+    g.player.magnet_cd = 0.0
+    g._use_magnet(g.player)
+    fx, fy, fa = _clear_dir(g.player.x, g.player.y, 250)
+    fall = Airdrop(fx, fy, 2.0)
+    lx, ly, _la = _clear_dir(g.player.x, g.player.y, 260, skip_ang=fa)
+    land = Airdrop(lx, ly, 0.0)
+    g.powerups.append(fall)          # магнит тянет только то, что на карте!
+    g.powerups.append(land)
+    fx0, fy0 = fall.x, fall.y
+    for _ in range(30):
+        g._magnet_step(1 / 60.0)
+    check("МАГНИТ: падающий ящик ждёт посадки (на месте)",
+          abs(fall.x - fx0) < 1e-6 and abs(fall.y - fy0) < 1e-6)
+    d1 = math.hypot(land.x - g.player.x, land.y - g.player.y)
+    check("МАГНИТ: лежащий ящик стянут ближе 100 px", d1 < 100.0,
+          "(%.0f px)" % d1)
+
+    # --- кулдаун и «без билда не включается»; мир НЕ замер ---
+    g.player.magnet_t = 0.0
+    check("перезарядка блокирует F4", not g._use_magnet(g.player))
+    g.player.magnet_cd = 0.0
+    g.player.magnet_on = False
+    check("без билда МАГНИТ не включается", not g._use_magnet(g.player))
+    g.player.magnet_on = True
+    g.player.magnet_cd = 0.0
+    g._use_magnet(g.player)
+    g.player.update(1.0)
+    check("мир НЕ замер: кулдаун тикает в tank.update",
+          abs(g.player.magnet_t - (MAGNET_TIME - 1.0)) < 1e-9
+          and abs(g.player.magnet_cd - (MAGNET_CD - 1.0)) < 1e-9)
+
+    # --- клавиша F4 в бою ---
+    g.player.magnet_t = 0.0
+    g.player.magnet_cd = 0.0
+    g.on_keydown(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F4))
+    check("F4 в бою включает МАГНИТ", g.player.magnet_t == MAGNET_TIME)
+
+    # --- мир рисуется с полем и «тросами» без падений ---
+    g.draw()
+    check("мир рисуется с полем МАГНИТА без падений", True)
+
+    # --- боты пользуются магнитом сами ---
+    gb = Game()
+    gb.state = "fight"
+    gb._fake_keys = FakeKeys(())
+    gb._reset_round()
+    bot = gb.bots[0]
+    bot.magnet_on = True
+    near = PowerUp(bot.x + 200, bot.y, "shield")
+    gb.powerups.append(near)
+    ai = BotAI(bot, 2)
+    ai.target = gb.player
+    ai._use_items(gb, 800.0, 0.0)
+    check("бот с МАГНИТОМ сам тянет бонус рядом", bot.magnet_t > 0)
+    # ближний бонус подобран бы не был, но он уже у бота — убираем его,
+    # чтобы «вне радиуса» проверялся честно
+    gb.powerups.remove(near)
+    far = PowerUp(bot.x + MAGNET_RADIUS * 2.0, bot.y, "shield")
+    gb.powerups.append(far)
+    bot.magnet_t = 0.0
+    bot.magnet_cd = 0.0
+    ai._use_items(gb, 800.0, 0.0)
+    check("вне радиуса бот магнит НЕ жмёт", bot.magnet_t == 0.0)
+
+    # --- консоль «магнит» — force без билда ---
+    gc = Game()
+    gc.state = "fight"
+    gc._fake_keys = FakeKeys(())
+    gc._reset_round()
+    gc.ais = []
+    gc.con_open = True
+    gc._con_execute("магнит")
+    check("консоль «магнит» включает поле без билда (force)",
+          abs(gc.player.magnet_t - MAGNET_TIME) < 1e-9)
+
+    # --- новый раунд: поле и кулдаун сбрасываются ---
+    gc._reset_round()
+    check("новый раунд: поле погашено",
+          gc.player.magnet_t == 0.0 and gc.player.magnet_cd == 0.0)
+
+
 if __name__ == "__main__":
     pygame.init()
     test_maps()
@@ -5826,6 +6023,7 @@ if __name__ == "__main__":
     test_v313_fullscreen()
     test_v314_airdrop()
     test_v315_teleport()
+    test_v316_magnet()
     test_bigmap()
     test_points()
     test_score_table()
