@@ -159,6 +159,10 @@ class Tank:
         self.magnet_on = False
         self.magnet_t = 0.0
         self.magnet_cd = 0.0
+        # v3.17: «ДРОН» / «МИНИ-ТАНК» (билды-компаньоны) — какой СПУТНИК
+        # жить при танке (None — билд без компаньона); сама сущность
+        # живёт в game.companions (game._spawn_companion)
+        self.comp_kind = None
         # v3.0: ТИП СНАРЯДА (std/he/ap/fire) — чем стреляет главное орудие;
         # у игрока выбирается в ангаре, ботам выдаётся случайный
         self.shell_type = shell_type if shell_type in SHELL_TYPES else "std"

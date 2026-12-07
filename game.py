@@ -47,6 +47,10 @@ from settings import (SCREEN_W, SCREEN_H, FPS, TITLE, COL_TEXT, COL_DIM,
                       NITRO_HP_COST, NITRO_ARMOR_DOWN,
                       TP_CELL, TP_SIDE, TP_RANGE_TILES, TP_CD,
                       MAGNET_RADIUS, MAGNET_TIME, MAGNET_CD, MAGNET_PULL,
+                      DRONE_RANGE, DRONE_RATE, DRONE_DAMAGE, DRONE_SPEED,
+                      DRONE_ORBIT, DRONE_ORBIT_T,
+                      MINI_RANGE, MINI_RATE, MINI_DAMAGE, MINI_SPEED,
+                      MINI_FOLLOW,
                       TUNNEL_W, TUNNEL_H, TUNNEL_CLEAR, TUNNEL_PBR,
                       COCKPIT_ZOOM, COCKPIT_LIFT,
                       AIR_INTERVAL, AIR_MAX, AIR_FALL_T, AIR_LOOT,
@@ -68,6 +72,7 @@ from bot import BotAI, random_build
 from powerup import PowerUp, Mine, PU_INFO, Airdrop
 from turret import Turret
 from bullet import Bullet
+from companion import Companion
 from effects import Effects, get_font
 from sound import SoundBank
 
@@ -363,6 +368,7 @@ class Game:
         self.bots = []
         self.ais = []
         self.bullets = []
+        self.companions = []      # v3.17: спутники (билды ДРОН/МИНИ-ТАНК)
         self.cockpit = False         # v3.11: ВИД БАШНИ (F2 с v3.12) — вид от первого лица
         # v3.15: ТЕЛЕПОРТ — режим ВЫБОРА ТОЧКИ прыжка (F3, билд): мир
         # замирает, курсор ходит по квадрату 5x5 плиток вокруг танка
@@ -938,6 +944,11 @@ class Game:
         self.tp_cx = 0
         self.tp_cy = 0
         self._apply_build(self.player)   # v2.9: стартовый билд (если выбран)
+        # v3.17: КОМПАНЬОНЫ — все билды выданы (боты выше, игрок здесь),
+        # теперь каждому танку с билдом ДРОН/МИНИ-ТАНК выдаётся спутник
+        self.companions = []
+        for tk in self.tanks:
+            self._spawn_companion(tk)
         # v3.2: ШТУРМ — сброс точки и комплект защитников:
         # у каждого по 5 ПРОЧНЫХ стен, 2 турели и 3 мины (просьба игрока)
         # v3.3: комплект получает сторона ОБОРОНЫ (кем бы она ни была —
@@ -1050,6 +1061,10 @@ class Game:
                 t.tp_on = True
             elif item == "magnet":               # v3.16: «Магнит» — навык-притяжение
                 t.magnet_on = True
+            elif item == "drone":                # v3.17: «Дрон» — спутник летит
+                t.comp_kind = "drone"
+            elif item == "mini":                 # v3.17: «Мини-танк» — спутник едет
+                t.comp_kind = "mini"
         for buff, val in bd.get("buffs", {}).items():
             setattr(t, buff, val)
         for mod, val in bd.get("mods", {}).items():   # v3.0: «Стройка века»
@@ -1873,6 +1888,7 @@ class Game:
         self._turrets_step(dt)        # v2.9: турели ищут цель и стреляют
         self._kami_step(dt)           # v3.9: шквал камикадзе — волны по таймеру
         self._ghost_step(dt)          # v3.11: маскировка «Призрака» циклом
+        self._companions_step(dt)     # v3.17: спутники летят/едут и стреляют
         # v3.2: РЕМОНТ СТЕН — держите H рядом со своей (командной) стеной;
         # боты чинят своим же механизмом из ИИ
         self._repair_step(self.player, bool(keys[pygame.K_h]), dt)
@@ -2558,6 +2574,51 @@ class Game:
                                      (int(pu.x + ox), int(pu.y + oy)),
                                      (x, y), 1)
 
+    # ================= КОМПАНЬОНЫ (v3.17, билды ДРОН и МИНИ-ТАНК) =====
+    def _companion_of(self, t):
+        """Спутник танка (или None): у танка максимум один компаньон."""
+        for c in self.companions:
+            if c.owner is t:
+                return c
+        return None
+
+    def _spawn_companion(self, t):
+        """v3.17: дать танку спутника, если его билд — ДРОН или МИНИ-ТАНК.
+        Дрон появляется над хозяином (стены его не держат), мини-танк —
+        позади хозяина (или рядом, если позади стена). Второго спутника
+        тому же танку не выдаём (повторный вызов/консоль молчат)."""
+        if t is None or getattr(t, "comp_kind", None) not in ("drone", "mini"):
+            return None
+        if any(c.owner is t for c in self.companions):
+            return None
+        c = Companion(t.comp_kind, t)
+        if c.kind == "mini":
+            rad = math.radians(t.angle)
+            for dox, doy in ((0, 0), (60, 0), (-60, 0), (0, 60), (0, -60)):
+                px = t.x - math.cos(rad) * (t.radius + MINI_FOLLOW) + dox
+                py = t.y - math.sin(rad) * (t.radius + MINI_FOLLOW) + doy
+                if not self.arena.circle_collides(px, py, c.radius):
+                    c.x, c.y = px, py
+                    break
+        self.companions.append(c)
+        return c
+
+    def _companions_step(self, dt):
+        """v3.17: спутники живут при хозяине: дрон летит по орбите,
+        мини-танк едет следом; оба сами ищут чужака с чистой линией огня
+        и стреляют его снарядами хозяина. Хозяин погиб — спутник
+        рассыпается искрами. Вызывается из _fight_step (в паузе, в
+        выборе телепорта и в открытой консоли спутники замирают —
+        как весь мир)."""
+        for c in self.companions[:]:
+            if c.owner is None or not c.owner.alive:
+                self.effects.burst(c.x, c.y, c.color, 16, 260, 0.5, 4)
+                self.effects.ring(c.x, c.y, c.color, 44, 0.35)
+                self.sounds.play("explode")
+                self.companions.remove(c)
+                continue
+            c.step(dt, self)
+
     # ================= ТЕЛЕПОРТ (v3.15, билд, F3) =================
     def _tp_center(self, x, y):
         """Центр клетки сетки пола (шаг TP_CELL), в которой лежит точка."""
@@ -2955,6 +3016,8 @@ class Game:
                         self._draw_badge(t, ox, oy)   # v3.4: приказы и командир
                     else:
                         t.draw(self.world, ox, oy)    # призрак — тусклый контур
+            for c in self.companions:        # v3.17: спутники поверх танков
+                c.draw(self.world, ox, oy)
             self.effects.draw(self.world, ox, oy)
             # v3.16: поле МАГНИТА — кольца и «тросы» притяжения поверх мира
             if any(t.alive and t.magnet_t > 0 for t in self.tanks):
@@ -3186,7 +3249,7 @@ class Game:
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
             "После смерти: ←/→ выбрать бота и ENTER — ВЗЯТЬ КОНТРОЛЬ над ним (v3.9). В командах — только за союзника.",
-            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ (маячат на миникарте). Консоль (Ё): «помощь» с переносом строк и прокруткой.", 
+            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ. КОМПАНЬОНЫ: ДРОН и МИНИ-ТАНК стреляют сами. Консоль (Ё): «помощь».",
         ]
         y = 290
         for s in lines:
@@ -3289,7 +3352,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.16 · МАГНИТ", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.17 · ДРОНЫ", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -4155,7 +4218,9 @@ class Game:
         self.screen.blit(t, t.get_rect(center=(SCREEN_W / 2, y - 26)))
         # v3.10: билдов стало 12 (13 плиток с «НЕТ») — если ряд не влезает,
         # шрифт плиток ужимается (13 -> 10); v3.16: билдов 16 (17 плиток) —
-        # если и на 10 не влезает, ВТОРОЙ ПРОХОД ужает зазор и поля плиток
+        # если и на 10 не влезает, ВТОРОЙ ПРОХОД ужает зазор и поля плиток;
+        # v3.17: билдов 18 (19 плиток) — ТРЕТИЙ ПРОХОД ужает ещё сильнее
+        # (зазор 4, поля 8, шрифт до 8), шрифт мельчает только там
         gap, pad = 10, 18
         names = ["НЕТ"] + [
             (BUILDS[k]["name"] + ": КРУГ") if k == "kamikaze"
@@ -4171,6 +4236,11 @@ class Game:
             gap, pad = 6, 12   # второй проход: теснее, шрифт не мельчает
             fsize = 13
             while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+                fsize -= 1
+        if _row_w(fsize, gap, pad) > SCREEN_W - 24:
+            gap, pad = 4, 8    # третий проход (v3.17): 19 плиток — совсем тесно
+            fsize = 10
+            while fsize > 8 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
                 fsize -= 1
         f = get_font(fsize)
         btns = [(f.render("НЕТ", True,
@@ -4686,6 +4756,10 @@ class Game:
                 sfx.append("МАГНИТ: ПЕРЕЗАРЯДКА %.1f" % t.magnet_cd)
             else:
                 sfx.append("МАГНИТ ГОТОВ (F4)")
+        comp = self._companion_of(t)           # v3.17: спутник-компаньон
+        if comp is not None:
+            sfx.append("ДРОН В НЕБЕ — стреляет сам" if comp.kind == "drone"
+                       else "МИНИ-ТАНК РЯДОМ — стреляет сам")
         if t.shield_t > 0:
             sfx.append("ЩИТ %.0f" % t.shield_t)
         # ЛАЗЕРНЫЙ ВЕЕР: лазер + веер вместе — лучи веером
@@ -5028,6 +5102,10 @@ class Game:
             pygame.draw.circle(self.screen, col, (cx, cy), 3)
             if t is self.player:
                 pygame.draw.circle(self.screen, (255, 255, 255), (cx, cy), 4, 1)
+        # v3.17: спутники — точки цветов своих билдов рядом с хозяевами
+        for c in self.companions:
+            px2, py2 = int(x0 + c.x * k), int(y0 + c.y * k)
+            pygame.draw.circle(self.screen, c.color, (px2, py2), 2)
         pygame.draw.rect(self.screen, (150, 165, 230),
                          (x0 + self.cam[0] * k, y0 + self.cam[1] * k,
                           SCREEN_W * k, SCREEN_H * k), 1)
@@ -5123,7 +5201,8 @@ class Game:
     def _con_candidates(self):
         """Все слова, которые понимает консоль: команды, предметы, цели."""
         base = (["помощь", "список", "хп", "убить", "ждать", "сброс",
-                 "счёт", "очистить", "экран", "телепорт", "магнит"]
+                 "счёт", "очистить", "экран", "телепорт", "магнит",
+                 "дрон", "мини"]
                 + list(self._con_reg.keys()) + list(self._CON_TARGETS))
         return sorted(set(base))
 
@@ -5266,6 +5345,7 @@ class Game:
                 "  ящик — авиасброс с сюрпризом (клик по карте)",
                 "  телепорт — выбор клетки 5х5 и прыжок (F3 / билд ТЕЛЕПОРТ)",
                 "  магнит — притянуть всё вокруг (F4 / билд МАГНИТ)",
+                "  дрон / мини — спутник-помощник (билды ДРОН и МИНИ-ТАНК)",
                 "  список — все предметы · очистить — убрать этот текст",
                 "КОМУ: Игрок / Я / Бот / Бот2..5 / Союзник(2,3,4) / Босс / Все / число",
                 "(в командах Бот — это только ЧУЖАКИ, союзники — Союзник/Союзник2/3/4)",
@@ -5316,6 +5396,25 @@ class Game:
                                                         MAGNET_TIME))
             else:
                 self._con_say("Магнит уже тянет или перезаряжается")
+            return
+        if parts[0] in ("дрон", "мини", "минитанк"):   # v3.17: спутник
+            kind = "drone" if parts[0] == "дрон" else "mini"
+            name = "ДРОН" if kind == "drone" else "МИНИ-ТАНК"
+            if self.state != "fight" or self.player is None \
+                    or not self.player.alive:
+                self._con_say("Спутник — только в бою и живым.")
+            elif self._companion_of(self.player) is not None \
+                    and self._companion_of(self.player).kind == kind:
+                self._con_say("%s уже с вами." % name)
+            else:
+                old = self._companion_of(self.player)
+                if old is not None:
+                    self.companions.remove(old)
+                self.player.comp_kind = kind
+                self._spawn_companion(self.player)
+                self._con_say("%s при вас — сам стреляет по чужакам."
+                              % ("Старый спутник заменён: теперь " + name
+                                 if old is not None else name))
             return
         if parts[0] == "сброс":
             if self.state in ("intro", "fight", "round_end", "pause"):

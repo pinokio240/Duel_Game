@@ -65,6 +65,17 @@ g.powerups.append(Airdrop(g.cam[0] + 780, g.cam[1] + 360, 0.0))
 # (пульсирующие кольца и неоновые «тросы» к бонусам в радиусе)
 g.player.magnet_on = True
 g.player.magnet_t = 2.0
+# v3.17 постановка: КОМПАНЬОНЫ — у игрока ДРОН, у соседнего бота МИНИ-ТАНК
+# (у бота спутник рядом с хозяином — видно оба вида в одном кадре)
+from companion import Companion
+_drone = Companion("drone", g.player)
+_drone.x, _drone.y = g.player.x + 60, g.player.y - 60
+g.companions.append(_drone)
+_bot2 = g.tanks[1] if len(g.tanks) > 1 else g.player
+_mini = Companion("mini", _bot2)
+_mini.x, _mini.y = _bot2.x - 80, _bot2.y + 40
+g.companions.append(_mini)
+g.player.comp_kind = "drone"
 g.draw()
 out = "/home/z/my-project/tool-results/ffa.png"
 pygame.image.save(g.screen, out)

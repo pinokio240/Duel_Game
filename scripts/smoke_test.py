@@ -1736,9 +1736,9 @@ def test_builds_v29():
     class _Snd:
         def play(self, *a, **k): pass
 
-    # ----- каталог билдов: ШЕСТНАДЦАТЬ штук (v3.10: +КОНУС/ВОЛНА, v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ) -----
-    check("в игре ШЕСТНАДЦАТЬ билдов (v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ)",
-          len(BUILDS) == 16 and len(BUILD_KEYS) == 16)
+    # ----- каталог билдов: ВОСЕМНАДЦАТЬ штук (v3.10: +КОНУС/ВОЛНА, v3.11: +ПРИЗРАК, v3.12: +НИТРО, v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ, v3.17: +ДРОН/МИНИ-ТАНК) -----
+    check("в игре ВОСЕМНАДЦАТЬ билдов (v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ, v3.17: +ДРОН/МИНИ-ТАНК)",
+          len(BUILDS) == 18 and len(BUILD_KEYS) == 18)
     check("КАМИКАДЗЕ: 3 волны по 25, урон x1.30, одноразовый и ТОЛЬКО билд",
           BUILD_KEYS.index("kamikaze") == 9
           and BUILDS["kamikaze"]["items"] == {"kamikaze": 1}
@@ -1841,9 +1841,9 @@ def test_builds_v29():
     g2.state = "select"
     g2.draw()
     zones = [r for r, kd, d in g2._click_zones if kd == "build"]
-    check("в ангаре 17 кнопок билдов («НЕТ» + 16,"
-          " v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ)",
-          len(zones) == 17)
+    check("в ангаре 19 кнопок билдов («НЕТ» + 18,"
+          " v3.15: +ТЕЛЕПОРТ, v3.16: +МАГНИТ, v3.17: +ДРОН/МИНИ-ТАНК)",
+          len(zones) == 19)
     z0 = next(r for r, kd, d in g2._click_zones
               if kd == "build" and d == 0)
     g2.on_click(z0.center)
@@ -5587,9 +5587,10 @@ def test_v315_teleport():
     check("константы ТЕЛЕПОРТ: плитка 48, квадрат 5x5 (±2), перезарядка 12 с",
           TP_CELL == 48 and TP_SIDE == 5 and TP_RANGE_TILES == 2
           and abs(TP_CD - 12.0) < 1e-9)
-    # панель ангара: 17 плиток (НЕТ + 16 билдов) влезают в экран
+    # панель ангара: 19 плиток (НЕТ + 18 билдов) влезают в экран
     # (v3.16: двухпроходное ужимание — как в game._build_panel:
-    # сначала шрифт 13..10, если не влезло — ужаются зазор и поля)
+    # сначала шрифт 13..10, если не влезло — ужаются зазор и поля;
+    # v3.17: ТРЕТИЙ ПРОХОД — зазор 4, поля 8, шрифт до 8)
     gap, pad = 10, 18
     names = ["НЕТ"] + [(BUILDS[k]["name"] + ": КРУГ") if k == "kamikaze"
                        else BUILDS[k]["name"] for k in BUILD_KEYS]
@@ -5605,7 +5606,12 @@ def test_v315_teleport():
         fsize = 13
         while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
             fsize -= 1
-    check("панель ангара: 17 плиток влезают в экран (шрифт %d, зазор %d)"
+    if _row_w(fsize, gap, pad) > SCREEN_W - 24:
+        gap, pad = 4, 8
+        fsize = 10
+        while fsize > 8 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+            fsize -= 1
+    check("панель ангара: 19 плиток влезают в экран (шрифт %d, зазор %d)"
           % (fsize, gap),
           _row_w(fsize, gap, pad) <= SCREEN_W - 24,
           "(%d px)" % _row_w(fsize, gap, pad))
@@ -5978,6 +5984,258 @@ def test_v316_magnet():
           gc.player.magnet_t == 0.0 and gc.player.magnet_cd == 0.0)
 
 
+def test_v317_companions():
+    """v3.17 «ДРОНЫ» — по репорту игрока: «добавь дроны. или добавь мини
+    танки которые помогают в бою и сделай это перком (хотя лучше чтоб
+    можно было выбрать танк или дрон) и да я уже сказал но повторю это
+    будет перк»: ДВА перка-компаньона на выбор — 17-й билд ДРОН (летит
+    рядом по орбите) и 18-й МИНИ-ТАНК (ездит следом); оба САМИ ищут
+    чужака с чистой линией огня и стреляют снарядами ХОЗЯИНА (очки за
+    урон идут ему); спутник НЕУЯЗВИМ, гибнет с хозяином, возвращается
+    с новым раундом; боты тоже берут эти билды; консоль «дрон»/«мини»."""
+    import pygame
+    from game import Game, Barrier
+    from settings import (DRONE_RANGE, DRONE_RATE, DRONE_DAMAGE, DRONE_SPEED,
+                          DRONE_ORBIT, DRONE_ORBIT_T, MINI_RANGE, MINI_RATE,
+                          MINI_DAMAGE, MINI_SPEED, MINI_FOLLOW,
+                          BUILD_KEYS, BUILDS, SCREEN_W)
+    from powerup import PU_INFO
+    from arena import Arena, EMPTY_VARIANT
+    from companion import Companion
+    from effects import get_font
+    check("ДРОН — 17-й билд (индекс 16), в бонусах на карте НЕ появляется",
+          BUILD_KEYS.index("drone") == 16
+          and BUILDS["drone"]["items"] == {"drone": 1}
+          and "неуязвим" in BUILDS["drone"]["desc"]
+          and "drone" not in PU_INFO)
+    check("МИНИ-ТАНК — 18-й билд (индекс 17), в бонусах НЕ появляется",
+          BUILD_KEYS.index("mini") == 17
+          and BUILDS["mini"]["items"] == {"mini": 1}
+          and "неуязвим" in BUILDS["mini"]["desc"]
+          and "mini" not in PU_INFO)
+    check("константы ДРОН: радиус 420, залп 1.0 с, урон 6, орбита 52/9 с",
+          DRONE_RANGE == 420 and abs(DRONE_RATE - 1.0) < 1e-9
+          and DRONE_DAMAGE == 6 and DRONE_ORBIT == 52
+          and abs(DRONE_ORBIT_T - 9.0) < 1e-9
+          and abs(DRONE_SPEED - 1.15) < 1e-9)
+    check("константы МИНИ-ТАНК: радиус 460, залп 1.4 с, урон 9, ход 185",
+          MINI_RANGE == 460 and abs(MINI_RATE - 1.4) < 1e-9
+          and MINI_DAMAGE == 9 and MINI_SPEED == 185 and MINI_FOLLOW == 62)
+
+    # --- панель ангара: 19 плиток влезают (схема ужимания game._build_panel) ---
+    gap, pad = 10, 18
+    names = ["НЕТ"] + [(BUILDS[k]["name"] + ": КРУГ") if k == "kamikaze"
+                       else BUILDS[k]["name"] for k in BUILD_KEYS]
+
+    def _row_w(fs, gp, pd):
+        return sum(get_font(fs).size(nm)[0] + pd for nm in names) \
+            + gp * (len(names) - 1)
+    fsize = 13
+    while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+        fsize -= 1
+    if _row_w(fsize, gap, pad) > SCREEN_W - 24:
+        gap, pad = 6, 12
+        fsize = 13
+        while fsize > 10 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+            fsize -= 1
+    if _row_w(fsize, gap, pad) > SCREEN_W - 24:
+        gap, pad = 4, 8
+        fsize = 10
+        while fsize > 8 and _row_w(fsize, gap, pad) > SCREEN_W - 24:
+            fsize -= 1
+    check("панель ангара: 19 плиток влезают в экран (шрифт %d, зазор %d)"
+          % (fsize, gap),
+          _row_w(fsize, gap, pad) <= SCREEN_W - 24,
+          "(%d px)" % _row_w(fsize, gap, pad))
+
+    # --- билд доезжает: спутник появляется со стартом матча ---
+    g = Game()
+    g.mode = 2                       # дуэль 1 на 1 — один чужак
+    g.sel_build = BUILD_KEYS.index("drone")
+    g.start_match()
+    g.state = "fight"
+    g._fake_keys = FakeKeys(())
+    g.ais = []
+    g.arena = Arena(EMPTY_VARIANT)   # пустая карта — линии огня чисты
+    g.arena.set_dynamic([])
+    p = g.player
+    p.x, p.y = g.arena.w / 2.0, g.arena.h / 2.0
+    check("билд ДРОН выдаёт спутника при старте матча",
+          len(g.companions) == 1 and g.companions[0].kind == "drone"
+          and g.companions[0].owner is p)
+    check("HUD: «ДРОН В НЕБЕ» в статусах игрока",
+          any("ДРОН В НЕБЕ" in s for s in g._status_tags(p)))
+
+    # --- орбита: дрон подтягивается к хозяину ---
+    comp = g.companions[0]
+    comp.x, comp.y = p.x + 220.0, p.y + 220.0
+    d0 = math.hypot(comp.x - p.x, comp.y - p.y)
+    g._companions_step(1 / 30.0)
+    d1 = math.hypot(comp.x - p.x, comp.y - p.y)
+    check("дрон подтягивается к орбите вокруг хозяина", d1 < d0 - 5.0,
+          "(%.0f -> %.0f px)" % (d0, d1))
+
+    def _fly_shoot(hp_target):
+        """Стреляем и доводим снаряды до цели темпом игры."""
+        walls = g.arena.walls_only()
+        for _ in range(150):
+            g._companions_step(1 / 60.0)
+            for b in g.bullets:
+                b.update(1 / 60.0, walls, tuple(g.tanks),
+                         g.effects, g.sounds)
+            g.bullets = [b for b in g.bullets if not b.dead]
+        return hp_target
+
+    # --- стрельба: чужак в радиусе — дрон бьёт, урон идёт хозяину ---
+    foe = g.foes[0]
+    foe.x, foe.y = p.x + 300.0, p.y
+    foe.hp = 200.0
+    foe.cooldown = 99.0              # чужак не отвечает
+    comp.cd = 0.0
+    g.bullets.clear()
+    g._companions_step(1 / 60.0)
+    check("дрон сам открыл огонь: снаряд принадлежит ХОЗЯИНУ (очки его)",
+          any(b.owner is p for b in g.bullets))
+    hp0 = _fly_shoot(foe.hp)
+    check("дрон сам стреляет: чужак в 300 px получил урон",
+          foe.hp < hp0, "(-%g)" % (hp0 - foe.hp))
+
+    # --- вне радиуса молчит ---
+    g.bullets.clear()
+    foe.x, foe.y = p.x + 900.0, p.y   # 900 - 52 (орбита) = 848 > 420
+    hp1 = foe.hp
+    _fly_shoot(hp1)
+    check("вне радиуса %d px дрон молчит" % DRONE_RANGE,
+          foe.hp == hp1 and not g.bullets)
+
+    # --- мини-танк: спавн позади, едет за хозяином, стреляет ---
+    g.companions.clear()
+    p.comp_kind = "mini"
+    c2 = g._spawn_companion(p)
+    check("мини-танк спавнится позади хозяина",
+          c2 is not None and c2.kind == "mini" and c2.owner is p)
+    check("HUD: «МИНИ-ТАНК РЯДОМ» в статусах",
+          any("МИНИ-ТАНК РЯДОМ" in s for s in g._status_tags(p)))
+    p.angle = 0.0                     # курс +x: точка «позади» = (p.x-86, p.y)
+    rad = math.radians(p.angle)
+    fx = p.x - math.cos(rad) * (p.radius + MINI_FOLLOW)
+    fy = p.y - math.sin(rad) * (p.radius + MINI_FOLLOW)
+    c2.x, c2.y = fx + 150.0, fy       # увезли в сторону — должен вернуться
+    for _ in range(90):
+        g._companions_step(1 / 60.0)
+    d2 = math.hypot(c2.x - fx, c2.y - fy)
+    check("мини-танк возвращается к точке позади хозяина", d2 < 25.0,
+          "(%.0f px)" % d2)
+    # стрельба: чужак в столбик НИЖЕ мини-танка — линия не задевает игрока
+    g.bullets.clear()
+    foe.x, foe.y = c2.x, p.y + 300.0
+    foe.hp = 200.0
+    c2.cd = 0.0
+    hp2 = _fly_shoot(foe.hp)
+    check("мини-танк сам стреляет по чужаку", foe.hp < hp2,
+          "(-%g)" % (hp2 - foe.hp))
+
+    # --- стена: мини-танк не проезжает сквозь барьер ---
+    p.angle = 0.0
+    c2.x, c2.y = fx + 90.0, fy        # мини-танк справа от вертикальной стены
+    wall = Barrier(fx + 45.0, fy, 90.0, None)   # стена МЕЖДУ ним и точкой
+    g.barriers.append(wall)
+    g.arena.set_dynamic(g.barriers)
+    for _ in range(120):
+        g._companions_step(1 / 60.0)
+    check("мини-танк не проезжает сквозь стену (упёрся и ждёт)",
+          c2.x > fx + 20.0, "(x=%.0f, стена %.0f)" % (c2.x, fx + 45.0))
+    g.barriers.remove(wall)
+    g.arena.set_dynamic(g.barriers)
+
+    # --- хозяин погиб — спутник рассыпается ---
+    n0 = len(g.companions)
+    p._die(g.effects, g.sounds)
+    g._companions_step(1 / 60.0)
+    check("хозяин погиб — спутник рассыпается",
+          n0 == 1 and len(g.companions) == 0)
+
+    # --- консоль: «дрон» выдаёт без билда, «мини» заменяет ---
+    gc = Game()
+    gc.state = "fight"
+    gc._fake_keys = FakeKeys(())
+    gc._reset_round()
+    gc.ais = []
+    gc.con_open = True
+    gc._con_execute("дрон")
+    check("консоль «дрон» выдаёт спутника без билда",
+          gc._companion_of(gc.player) is not None
+          and gc._companion_of(gc.player).kind == "drone")
+    gc._con_execute("мини")
+    check("консоль «мини» заменяет дрона на МИНИ-ТАНК (один спутник)",
+          len(gc.companions) == 1 and gc.companions[0].kind == "mini")
+    gc._con_execute("мини")
+    check("повторное «мини» молчит — спутник уже при танке",
+          len(gc.companions) == 1 and gc.companions[0].kind == "mini")
+    gm = Game()                       # меню — вне боя
+    gm._con_execute("дрон")
+    check("вне боя консоль спутник не выдаёт", not gm.companions)
+
+    # --- новый раунд: танки новые, спутники выдаются билдом заново ---
+    gc2 = Game()
+    gc2.state = "fight"
+    gc2._fake_keys = FakeKeys(())
+    gc2.mode = 2
+    gc2.sel_build = BUILD_KEYS.index("mini")
+    gc2.start_match()
+    check("билд МИНИ-ТАНК выдаёт спутника с новым матчем",
+          len(gc2.companions) == 1 and gc2.companions[0].kind == "mini")
+    gc2.sel_build = None
+    gc2._reset_round()
+    # боты сохраняют свои случайные билды на матч (у них спутник МОЖЕТ
+    # остаться) — проверяем, что у ИГРОКА без билда спутника нет
+    check("новый раунд без билда: у игрока спутника нет",
+          gc2._companion_of(gc2.player) is None
+          and gc2.player.comp_kind is None)
+
+    # --- боты тоже получают спутников (пул билдов без КАМИКАДЗЕ) ---
+    pool = [k for k in BUILD_KEYS if k != "kamikaze"]
+    check("ботский пул включает ДРОН и МИНИ-ТАНК",
+          "drone" in pool and "mini" in pool)
+    gb = Game()
+    gb.state = "fight"
+    gb._fake_keys = FakeKeys(())
+    gb._reset_round()
+    gb.ais = []
+    gb.arena = Arena(EMPTY_VARIANT)
+    gb.arena.set_dynamic([])
+    bot = gb.bots[0]
+    bot.x, bot.y = gb.arena.w / 2.0, gb.arena.h / 2.0
+    gb._apply_build(bot, BUILD_KEYS.index("drone"))
+    c3 = gb._spawn_companion(bot)
+    check("боту выдаётся спутник (билд достаётся ботам)",
+          c3 is not None and c3.owner is bot and c3.kind == "drone")
+    gb.player.x, gb.player.y = bot.x + 300.0, bot.y
+    gb.player.hp = 200.0
+    gb.player.cooldown = 99.0
+    c3.cd = 0.0
+    hp3 = gb.player.hp
+    walls_b = gb.arena.walls_only()
+    for _ in range(150):
+        gb._companions_step(1 / 60.0)
+        for b in gb.bullets:
+            b.update(1 / 60.0, walls_b, tuple(gb.tanks),
+                     gb.effects, gb.sounds)
+        gb.bullets = [b for b in gb.bullets if not b.dead]
+    check("дрон бота сам стреляет по игроку", gb.player.hp < hp3,
+          "(-%g)" % (hp3 - gb.player.hp))
+
+    # --- у разных танков свои спутники; мир и миникарта рисуются ---
+    gb._apply_build(gb.player, BUILD_KEYS.index("mini"))
+    c4 = gb._spawn_companion(gb.player)
+    check("у разных танков свои спутники (хозяева не путаются)",
+          c4 is not None and c4.owner is gb.player
+          and gb._companion_of(bot) is c3)
+    gb.draw()
+    gb._draw_minimap()
+    check("мир и миникарта рисуются со спутниками без падений", True)
+
+
 if __name__ == "__main__":
     pygame.init()
     test_maps()
@@ -6024,6 +6282,7 @@ if __name__ == "__main__":
     test_v314_airdrop()
     test_v315_teleport()
     test_v316_magnet()
+    test_v317_companions()
     test_bigmap()
     test_points()
     test_score_table()
