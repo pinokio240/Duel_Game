@@ -208,6 +208,18 @@ class BotAI:
 
         self._use_items(game, dist, ang_to)
 
+        # v3.18: МЕТЕОРИТНЫЙ ДОЖДЬ — тень падает рядом: сваливаем из-под
+        # удара. Важнее приказов (приказ «держать» не отменяет выживания),
+        # но стрелять по цели бот не перестаёт.
+        dodge = game._meteor_dodge(t)
+        if dodge is not None:
+            dd = _ang_diff(dodge, t.angle)
+            turn = 1 if dd > 4 else (-1 if dd < -4 else 0)
+            t.control(dt, game.arena, 1 if abs(dd) < 62 else 0, turn,
+                      tuple(game.tanks))
+            self._try_fire(dt, game, p, ang_to)
+            return
+
         # v3.4: ПРИКАЗЫ КОМАНДИРА — «держи позицию» и «за мной» важнее
         # собственного ИИ: движением управляет приказ, но стрелять и
         # пользоваться предметами (мины/стены/турели/ремонт) бот не перестаёт.

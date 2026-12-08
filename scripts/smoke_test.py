@@ -4344,6 +4344,10 @@ def test_v37_bastion():
 
     # ----- ПРОЛОМ: радиус 480 и паника против СВОИХ стен -----
     atk.x, atk.y = 3400, 1900          # далеко от ФОРТА (x1≈1916)
+    # v3.18: крепость СЛУЧАЙНАЯ — казённая стена могла вырасти прямо у
+    # точки теста (флак 2 из 8 прогонов: стена в 46 px ближе тестовой):
+    # чистим все стены в радиусе 480 px, дальше — только наши каз/своя
+    g.barriers = [b for b in g.barriers if b._dist(atk.x, atk.y) > 480.0]
     kaz = Barrier(3000, 1900, 0, None, "strong", team=g.assault_def_team)
     own = Barrier(3300, 1900, 0, None, "strong", team=atk.team)
     g.barriers.append(kaz)
@@ -6236,6 +6240,227 @@ def test_v317_companions():
     check("мир и миникарта рисуются со спутниками без падений", True)
 
 
+def test_v318_meteors():
+    """v3.18 «МЕТЕОРЫ» — СВОЯ ИДЕЯ в пару к авиазбросу: с неба падают не
+    только ЯЩИКИ, но и БЕДА. Раз в ~55 с предупреждение «!! МЕТЕОРИТНЫЙ
+    ДОЖДЬ !!», затем сыпятся метеоры: под каждым ПУЛЬСИРУЮЩАЯ ТЕНЬ —
+    через MET_FALL_T сек туда придёт УДАР (урон по площади со спадом к
+    краю). Метеор ВЫЛАМЫВАЕТ баррикады, ДЕТОНИРУЕТ мины, оставляет
+    выжженное пятно, из кратера может выпасть БОНУС. Часть метеоров
+    целится РЯДОМ С ТАНКАМИ; боты уворачиваются сами; консоль «метеорит»."""
+    import pygame
+    from game import Game, Barrier
+    from settings import (MET_FIRST, MET_INTERVAL, MET_WARN_T, MET_FALL_T,
+                          MET_AOE, MET_DMG, MET_DMG_EDGE, MET_WALL_DMG,
+                          MET_SCORCH_T, MET_BONUS_CHANCE, MET_NEAR_CHANCE,
+                          MET_COUNT_MIN, MET_COUNT_MAX, MET_SPREAD,
+                          MET_FIRST, BUILD_KEYS, PU_MINE_DAMAGE)
+    from arena import Arena, EMPTY_VARIANT
+
+    check("константы МЕТЕОРОВ: АоЕ 95, центр %d > край %d > 0, шанс 0.25"
+          % (MET_DMG, MET_DMG_EDGE),
+          MET_AOE == 95 and MET_DMG > MET_DMG_EDGE > 0
+          and MET_DMG > PU_MINE_DAMAGE
+          and 0.0 < MET_BONUS_CHANCE < 1.0
+          and 0.0 < MET_NEAR_CHANCE < 1.0
+          and MET_COUNT_MIN <= MET_COUNT_MAX
+          and MET_FALL_T < MET_SPREAD and MET_WALL_DMG >= 120
+          and 0 < MET_FIRST < MET_INTERVAL)
+    check("метеоры — СОБЫТИЕ, а не билд: перки не менялись (18 билдов)",
+          len(BUILD_KEYS) == 18)
+
+    g = Game()
+    g.mode = 2                       # дуэль — один чужак
+    g.start_match()
+    g.state = "fight"
+    g._fake_keys = FakeKeys(())
+    g.ais = []
+    g.arena = Arena(EMPTY_VARIANT)   # пустая карта — чистые проверки
+    g.arena.set_dynamic([])
+    p = g.player
+    p.x, p.y = g.arena.w / 2.0, g.arena.h / 2.0
+    foe = g.foes[0]
+    foe.cooldown = 99.0              # чужак не отвечает
+    check("раунд начался тихо: небо чистое, таймер обстрела идёт",
+          not g.meteors and not g.scorches and g.met_t > 0
+          and g.met_warn == 0.0 and g.met_left == 0)
+
+    # --- предупреждение -> обстрел -> метеор в воздухе ---
+    g.met_t = 0.01
+    g._meteor_step(1 / 60.0)
+    g._meteor_step(1 / 60.0)
+    check("таймер вышел — предупреждение «!! МЕТЕОРИТНЫЙ ДОЖДЬ !!» (%g с)"
+          % MET_WARN_T,
+          g.met_warn > 0 and not g.meteors and g.met_left == 0)
+    g.met_warn = 0.01
+    g._meteor_step(1 / 60.0)
+    check("предупреждение кончилось — обстрел запущен (%d..%d камней)"
+          % (MET_COUNT_MIN, MET_COUNT_MAX),
+          MET_COUNT_MIN <= g.met_left <= MET_COUNT_MAX)
+    g.met_drop_t = 0.0
+    g._meteor_step(1 / 60.0)
+    check("первый метеор уже летит: тень на земле видна заранее",
+          len(g.meteors) == 1
+          and 0 < g.meteors[0]["t"] <= MET_FALL_T * 1.15)
+
+    # --- удар: спад урона к краю, вне радиуса не достаёт ---
+    m = g.meteors[0]
+    foe.hp = 500.0
+    foe.x, foe.y = m["x"], m["y"]    # прямо под ударом — центр
+    hp0 = foe.hp
+    g._meteor_impact(m["x"], m["y"])
+    dmg_center = hp0 - foe.hp
+    foe.hp = 500.0
+    foe.x, foe.y = m["x"] + MET_AOE * 0.9, m["y"]   # край радиуса
+    hp1 = foe.hp
+    g._meteor_impact(m["x"], m["y"])
+    dmg_edge = hp1 - foe.hp
+    check("урон по площади СО СПАДОМ: центр %g > край %g"
+          % (dmg_center, dmg_edge),
+          0 < dmg_edge < dmg_center, "(центр %g, край %g)"
+          % (dmg_center, dmg_edge))
+    foe.hp = 500.0
+    foe.x, foe.y = m["x"] + MET_AOE + 200.0, m["y"]
+    hp2 = foe.hp
+    g._meteor_impact(m["x"], m["y"])
+    check("вне радиуса %d px удар не достаёт" % MET_AOE, foe.hp == hp2)
+
+    # --- баррикада: обычная стена сгорает с одного метеора ---
+    g.barriers.clear()
+    br = Barrier(m["x"] + 40.0, m["y"], 0.0, None)
+    g.barriers.append(br)
+    g.arena.set_dynamic(g.barriers)
+    g._meteor_impact(m["x"], m["y"])
+    check("метеор ВЫЛАМЫВАЕТ баррикаду (%d урона — стена %d hp)"
+          % (MET_WALL_DMG, br.max_hp),
+          not g.barriers)
+
+    # --- мина под ударом детонирует ---
+    g.mines.clear()
+    p.mine_carried = 1
+    p.x, p.y = m["x"] + 400.0, m["y"] + 400.0   # подальше, чтобы не зацепило
+    check("мина поставлена для проверки", g._place_mine(p)
+          and len(g.mines) == 1)
+    g._meteor_impact(g.mines[0].x, g.mines[0].y)
+    check("метеор ДЕТОНИРУЕТ мину (цепная реакция)", not g.mines)
+
+    # --- выжженное пятно гаснет по таймеру ---
+    check("на месте удара осталось выжженное пятно",
+          any(abs(sc["x"] - m["x"]) < 1 for sc in g.scorches))
+    for sc in g.scorches:
+        sc["life"] = 0.01
+    g._meteor_step(1 / 60.0)
+    check("пятно гаснет через %g с" % MET_SCORCH_T, not g.scorches)
+
+    # --- из кратера выпадает бонус (шанс форсирован в 1.0) ---
+    n_pu = len(g.powerups)
+    g._meteor_impact(m["x"], m["y"], bonus_chance=1.0)
+    check("из кратера выпадает БОНУС (шанс %g по умолчанию)"
+          % MET_BONUS_CHANCE, len(g.powerups) == n_pu + 1)
+
+    # --- уворот: угол прочь от удара ---
+    g.meteors.clear()
+    g._meteor_reset()
+    check("без обстрела уворот не нужен", g._meteor_dodge(p) is None)
+    m2 = {"x": p.x - 30.0, "y": p.y, "t": 0.5, "a": 0.0}
+    g.meteors.append(m2)
+    ang = g._meteor_dodge(p)
+    check("тень накрыла танк — уворот указывает ПРОЧЬ от удара",
+          ang is not None and abs(_ang_diff_local(ang, 0.0)) < 1.0)
+    m2["t"] = MET_FALL_T * 0.9        # камень ещё высоко
+    check("летящий камень ещё высоко — уворот не суетится",
+          g._meteor_dodge(p) is None)
+    g._meteor_reset()
+
+    # --- бот сваливается из-под тени ---
+    gb = Game()
+    gb.mode = 2
+    gb.start_match()
+    gb.state = "fight"
+    gb._fake_keys = FakeKeys(())
+    gb.arena = Arena(EMPTY_VARIANT)
+    gb.arena.set_dynamic([])
+    bot = gb.bots[0]
+    bot.cooldown = 99.0
+    bot.x, bot.y = gb.arena.w / 2.0, gb.arena.h / 2.0
+    bot.angle = 0.0                    # курс +x: камень слева — едем прочь +x
+    gb.meteors.append({"x": bot.x - 30.0, "y": bot.y, "t": 0.6, "a": 0.0})
+    d_imp0 = math.hypot(bot.x - gb.meteors[0]["x"], bot.y - gb.meteors[0]["y"])
+    for _ in range(60):              # секунда боя — бот должен уехать
+        gb.ais[0].update(1 / 60.0, gb)
+        bot.update(1 / 60.0)
+    d_imp1 = math.hypot(bot.x - gb.meteors[0]["x"], bot.y - gb.meteors[0]["y"])
+    check("бот уворачивается: уехал от точки удара на %d px"
+          % int(d_imp1 - d_imp0), d_imp1 > d_imp0 + 20.0,
+          "(%.0f -> %.0f)" % (d_imp0, d_imp1))
+
+    # --- спутник неуязвим для беды с неба; гибель от метеора без очков ---
+    gb.meteors.clear()
+    gb._meteor_reset()
+    g2 = Game()
+    g2.mode = 2
+    g2.start_match()
+    g2.state = "fight"
+    g2._fake_keys = FakeKeys(())
+    g2.ais = []
+    g2.arena = Arena(EMPTY_VARIANT)
+    g2.arena.set_dynamic([])
+    p2 = g2.player
+    p2.comp_kind = "drone"
+    c5 = g2._spawn_companion(p2)
+    foe2 = g2.foes[0]
+    foe2.hp = 1.0                    # добьём метеором
+    g2._meteor_impact(foe2.x, foe2.y)
+    check("метеор добил чужака — счёт раундов НЕ тронут (нет «убийцы»)",
+          not foe2.alive and sum(g2.score) == 0 and g2.state == "fight")
+    check("спутник при танке цел — беда с неба бьёт только танки",
+          c5 in g2.companions)
+
+    # --- консоль: «метеорит» вызывает обстрел, повтор молчит ---
+    gc = Game()
+    gc.state = "fight"
+    gc._fake_keys = FakeKeys(())
+    gc._reset_round()
+    gc.ais = []
+    gc.con_open = True
+    gc._con_execute("метеорит")
+    check("консоль «метеорит» запускает предупреждение",
+          gc.met_t == 0.0)
+    gc._meteor_step(1 / 60.0)
+    check("после команды небо предупреждает «!! МЕТЕОРИТНЫЙ ДОЖДЬ !!»",
+          gc.met_warn > 0)
+    gc._con_execute("метеорит")
+    check("повторное «метеорит» молчит — обстрел уже идёт",
+          gc.met_warn > 0 and "Обстрел уже идёт" in gc.con_lines[-1])
+    gm = Game()
+    gm._con_execute("метеорит")
+    check("вне боя метеориты не вызываются",
+          "только в бою" in gm.con_lines[-1])
+
+    # --- новый раунд: небо чистое, таймер с начала ---
+    gc.meteors.append({"x": 100, "y": 100, "t": 1.0, "a": 0.0})
+    gc.scorches.append({"x": 100, "y": 100, "life": 5.0})
+    gc._reset_round()
+    check("новый раунд — обстрел сброшен, таймер с MET_FIRST",
+          not gc.meteors and not gc.scorches and gc.met_t > 0
+          and gc.met_warn == 0.0)
+
+    # --- мир, миникарта и HUD рисуются с активным обстрелом ---
+    gc.state = "fight"
+    gc.met_warn = 2.0
+    gc.meteors.append({"x": gc.player.x + 120, "y": gc.player.y,
+                       "t": 1.0, "a": 0.0})
+    gc.scorches.append({"x": gc.player.x - 120, "y": gc.player.y,
+                        "life": 5.0})
+    gc.draw()
+    gc._draw_minimap()
+    check("мир, миникарта и HUD с обстрелом рисуются без падений", True)
+
+
+def _ang_diff_local(a, b):
+    return ((a - b + 180) % 360) - 180
+
+
 if __name__ == "__main__":
     pygame.init()
     test_maps()
@@ -6283,6 +6508,7 @@ if __name__ == "__main__":
     test_v315_teleport()
     test_v316_magnet()
     test_v317_companions()
+    test_v318_meteors()
     test_bigmap()
     test_points()
     test_score_table()

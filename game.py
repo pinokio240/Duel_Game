@@ -51,6 +51,10 @@ from settings import (SCREEN_W, SCREEN_H, FPS, TITLE, COL_TEXT, COL_DIM,
                       DRONE_ORBIT, DRONE_ORBIT_T,
                       MINI_RANGE, MINI_RATE, MINI_DAMAGE, MINI_SPEED,
                       MINI_FOLLOW,
+                      MET_FIRST, MET_INTERVAL, MET_WARN_T, MET_COUNT_MIN,
+                      MET_COUNT_MAX, MET_SPREAD, MET_FALL_T, MET_AOE,
+                      MET_DMG, MET_DMG_EDGE, MET_WALL_DMG, MET_SCORCH_T,
+                      MET_BONUS_CHANCE, MET_NEAR_CHANCE, MET_NEAR_R,
                       TUNNEL_W, TUNNEL_H, TUNNEL_CLEAR, TUNNEL_PBR,
                       COCKPIT_ZOOM, COCKPIT_LIFT,
                       AIR_INTERVAL, AIR_MAX, AIR_FALL_T, AIR_LOOT,
@@ -393,6 +397,7 @@ class Game:
         self._repair_fx = 0.0           # троттлер искр ремонта стен
         self.powerup_t = POWERUP_INTERVAL * 0.6
         self.air_t = AIR_INTERVAL            # v3.14: таймер авиасброса
+        self._meteor_reset()                 # v3.18: метеоритный дождь
         # v2.9: стартовый билд (индекс в BUILD_KEYS или None — «без билда»),
         # выбирается в ангаре; максимум ОДИН билд на танк
         self.sel_build = None
@@ -937,6 +942,7 @@ class Game:
         self.arena.set_dynamic([])
         self.powerup_t = POWERUP_INTERVAL * 0.6
         self.air_t = AIR_INTERVAL            # v3.14: таймер авиасброса
+        self._meteor_reset()                 # v3.18: обстрел — с нового раунда
         self.effects.particles.clear()
         self.effects.texts.clear()
         self.con_place = None
@@ -1889,6 +1895,7 @@ class Game:
         self._kami_step(dt)           # v3.9: шквал камикадзе — волны по таймеру
         self._ghost_step(dt)          # v3.11: маскировка «Призрака» циклом
         self._companions_step(dt)     # v3.17: спутники летят/едут и стреляют
+        self._meteor_step(dt)         # v3.18: метеоритный дождь — обстрел с неба
         # v3.2: РЕМОНТ СТЕН — держите H рядом со своей (командной) стеной;
         # боты чинят своим же механизмом из ИИ
         self._repair_step(self.player, bool(keys[pygame.K_h]), dt)
@@ -2892,6 +2899,185 @@ class Game:
             if s.life <= 0:
                 self.smokes.remove(s)
 
+    # ============ v3.18: МЕТЕОРИТНЫЙ ДОЖДЬ — обстрел с неба ============
+
+    def _meteor_reset(self):
+        """v3.18: таймеры обстрела — с нового раунда (и в __init__)."""
+        self.meteors = []        # летящие камни: {"x","y","t","a"}
+        self.scorches = []       # выжженные пятна: {"x","y","life"}
+        self.met_t = MET_FIRST * random.uniform(0.8, 1.2)   # до обстрела
+        self.met_warn = 0.0      # сколько ещё висит предупреждение
+        self.met_left = 0        # сколько метеоров осталось сбросить
+        self.met_drop_t = 0.0    # пауза перед следующим сбросом
+
+    def _meteor_spawn(self):
+        """Новый метеор: часть целится РЯДОМ С ТАНКАМИ (разброс
+        MET_NEAR_R — тень придёт прямо под бой), часть — в случайную
+        точку карты. Урон и так спадает к краю, а тень видна заранее:
+        успеть уехать можно всегда."""
+        alive = [t for t in self.tanks if t.alive]
+        if alive and random.random() < MET_NEAR_CHANCE:
+            t = random.choice(alive)
+            x = t.x + random.uniform(-MET_NEAR_R, MET_NEAR_R)
+            y = t.y + random.uniform(-MET_NEAR_R, MET_NEAR_R)
+        else:
+            x = random.uniform(30.0, self.arena.w - 30.0)
+            y = random.uniform(30.0, self.arena.h - 30.0)
+        x = max(24.0, min(self.arena.w - 24.0, x))
+        y = max(24.0, min(self.arena.h - 24.0, y))
+        return {"x": x, "y": y,
+                "t": MET_FALL_T * random.uniform(0.9, 1.15),
+                "a": random.uniform(0.0, math.tau)}
+
+    def _meteor_step(self, dt):
+        """v3.18: ЖИЗНЬ ОБСТРЕЛА — предупреждение, сброс, полёт, УДАР.
+        Тикает в бою (в замере телепорта и в паузе небо тоже ждёт)."""
+        # выжженные пятна гаснут
+        for sc in self.scorches[:]:
+            sc["life"] -= dt
+            if sc["life"] <= 0:
+                self.scorches.remove(sc)
+        # фаза ПРЕДУПРЕЖДЕНИЯ: «!! МЕТЕОРИТНЫЙ ДОЖДЬ !!» — бегите из поля
+        if self.met_warn > 0:
+            self.met_warn -= dt
+            if self.met_warn <= 0:
+                self.met_warn = 0.0
+                self.met_left = random.randint(MET_COUNT_MIN, MET_COUNT_MAX)
+                self.met_drop_t = 0.0
+                self.sounds.play("laser")     # свист обстрела
+            return
+        if self.met_left > 0:
+            # фаза ОБСТРЕЛА: метеоры сыпятся равномерно за MET_SPREAD сек
+            self.met_drop_t -= dt
+            if self.met_drop_t <= 0:
+                self.met_drop_t = MET_SPREAD / max(1, self.met_left)
+                self.meteors.append(self._meteor_spawn())
+                self.met_left -= 1
+                self.sounds.play("mine")      # писк падающего
+        else:
+            # тихая фаза: тикает таймер до следующего обстрела
+            self.met_t -= dt
+            if self.met_t <= 0:
+                self.met_t = MET_INTERVAL * random.uniform(0.7, 1.3)
+                self.met_warn = MET_WARN_T
+                self.effects.float_text(
+                    self.arena.w / 2, self.arena.h / 2 - 120,
+                    "!! МЕТЕОРИТНЫЙ ДОЖДЬ !!", (255, 120, 60))
+                self.sounds.play("mine")
+        # полёт и удары
+        for m in self.meteors[:]:
+            m["t"] -= dt
+            if m["t"] <= 0:
+                self.meteors.remove(m)
+                self._meteor_impact(m["x"], m["y"])
+
+    def _meteor_impact(self, x, y, bonus_chance=None):
+        """УДАР метеора: урон по площади с линейным спадом к краю,
+        ВЫЛАМЫВАЕТ баррикады, ДЕТОНИРУЕТ мины, пятно на земле, из кратера
+        может выпасть БОНУС. Снаряду «нет владельца» — урон чужакам капает
+        в очки как от мин и пожара, счёт раундов не трогается."""
+        ch = MET_BONUS_CHANCE if bonus_chance is None else bonus_chance
+        col = (255, 150, 60)
+        self.effects.ring(x, y, col, MET_AOE * 1.3, 0.5)
+        self.effects.burst(x, y, col, 26, 380, 0.6, 5)
+        self.effects.burst(x, y, (255, 240, 190), 10, 240, 0.4, 3)
+        self.scorches.append({"x": x, "y": y, "life": MET_SCORCH_T})
+        if self.player is not None and self.player.alive:
+            d = math.hypot(self.player.x - x, self.player.y - y)
+            self.effects.shake(max(2.0, 9.0 - d / 120.0), 0.3)
+        self.sounds.play("explode")
+        # танки: чем ближе к центру — тем больнее
+        for t in self.tanks:
+            if not t.alive:
+                continue
+            d = math.hypot(t.x - x, t.y - y)
+            hit_r = MET_AOE + t.radius * 0.6
+            if d < hit_r:
+                k = max(0.0, min(1.0, d / hit_r))
+                dmg = MET_DMG + (MET_DMG_EDGE - MET_DMG) * k
+                t.take_damage(dmg, self.effects, self.sounds)
+        # баррикады: метеор выламывает их одним ударом
+        for br in self.barriers[:]:
+            if math.hypot(br.x - x, br.y - y) < MET_AOE + BARRIER_THICK:
+                br.hp -= MET_WALL_DMG
+                if br.hp <= 0:
+                    self.barriers.remove(br)
+                    self.effects.burst(br.x, br.y, (205, 210, 235),
+                                       16, 300, 0.5, 4)
+                    self.effects.ring(br.x, br.y, (205, 210, 235), 60, 0.35)
+                else:
+                    self.effects.burst(br.x, br.y, (205, 210, 235),
+                                       6, 160, 0.3, 3)
+        self.arena.set_dynamic(self.barriers)
+        # мины под ударом детонируют (цепная реакция)
+        for m in self.mines[:]:
+            if math.hypot(m.x - x, m.y - y) < MET_AOE:
+                self.mines.remove(m)
+                for t2 in self.tanks:
+                    if (t2.alive and t2 is not m.owner
+                            and (t2.x - m.x) ** 2 + (t2.y - m.y) ** 2
+                            < PU_MINE_RADIUS ** 2):
+                        t2.take_damage(PU_MINE_DAMAGE, self.effects,
+                                       self.sounds)
+                self.effects.ring(m.x, m.y, (255, 140, 0), 70, 0.4)
+                self.effects.burst(m.x, m.y, (255, 140, 0), 14, 300, 0.5, 4)
+        # из кратера может выпасть бонус — риск с наградой
+        if random.random() < ch:
+            self.powerups.append(PowerUp(x, y,
+                                         random.choice(PU_SPAWN_KINDS)))
+            self.effects.float_text(x, y - 74, "ИЗ КРАТЕРА!", COL_GOLD)
+
+    def _meteor_dodge(self, t):
+        """v3.18: угол ОТХОДА от падающего метеора (или None — опасности
+        нет). Тень накрыла танк и до удара меньше ~1.3 сек — пора уезжать.
+        Боты дёргаются только под РЕАЛЬНОЙ угрозой: летящий камень ещё
+        высоко (t > 0.7 MET_FALL_T) — рано суетиться."""
+        best, best_d = None, 1e18
+        for m in self.meteors:
+            if m["t"] > MET_FALL_T * 0.7:
+                continue
+            d = math.hypot(t.x - m["x"], t.y - m["y"])
+            if d < MET_AOE + t.radius + 26 and d < best_d:
+                best, best_d = m, d
+        if best is None:
+            return None
+        return math.degrees(math.atan2(t.y - best["y"], t.x - best["x"]))
+
+    def _draw_meteor_ground(self, surf, ox, oy):
+        """v3.18: земля — выжженные пятна и ПУЛЬСИРУЮЩИЕ ТЕНИ падающих
+        метеоров (тень растёт к удару — по ней видно, куда не ехать)."""
+        for sc in self.scorches:
+            k = max(0.0, min(1.0, sc["life"] / MET_SCORCH_T))
+            r = int(MET_AOE * 0.72)
+            cx, cy = int(sc["x"] + ox), int(sc["y"] + oy)
+            pygame.draw.circle(surf, (84, 40, 28), (cx, cy), r)
+            pygame.draw.circle(surf,
+                               (255, 120, 40) if k > 0.45 else (130, 62, 30),
+                               (cx, cy), int(r * 0.55), 2)
+        now = pygame.time.get_ticks() / 1000.0
+        for m in self.meteors:
+            pulse = 0.72 + 0.28 * math.sin(now * 14.0 + m["a"])
+            r = int(MET_AOE * pulse)
+            cx, cy = int(m["x"] + ox), int(m["y"] + oy)
+            pygame.draw.circle(surf, (110, 36, 26), (cx, cy), r)
+            pygame.draw.circle(surf, (255, 90, 50), (cx, cy), r, 2)
+            pygame.draw.circle(surf, (255, 160, 90), (cx, cy),
+                               int(r * 0.55), 2)
+
+    def _draw_meteor_rocks(self, surf, ox, oy):
+        """v3.18: летящие камни НАД танками — хвост-прожег по диагонали
+        «сверху справа», чем ближе удар — тем ниже и длиннее хвост."""
+        for m in self.meteors:
+            k = max(0.0, m["t"] / MET_FALL_T)   # 1 — высоко, 0 — удар
+            dx, dy = 210.0 * k, -300.0 * k
+            px, py = m["x"] + dx + ox, m["y"] + dy + oy
+            pygame.draw.line(surf, (255, 120, 50),
+                             (px + dx * 0.3, py + dy * 0.3), (px, py), 3)
+            pygame.draw.circle(surf, (255, 190, 110),
+                               (int(px), int(py)), 6)
+            pygame.draw.circle(surf, (255, 240, 190),
+                               (int(px), int(py)), 3)
+
     # ================= бонусы =================
     def _powerups_step(self, dt):
         self.powerup_t -= dt
@@ -2991,6 +3177,7 @@ class Game:
         if in_battle:
             if self.is_assault:      # v3.2: точка захвата — под всем остальным
                 self._draw_capture_point(self.world, ox, oy)
+            self._draw_meteor_ground(self.world, ox, oy)   # v3.18: пятна и тени
             for pu in self.powerups:
                 pu.draw(self.world, ox, oy)
             for m in self.mines:
@@ -3018,6 +3205,7 @@ class Game:
                         t.draw(self.world, ox, oy)    # призрак — тусклый контур
             for c in self.companions:        # v3.17: спутники поверх танков
                 c.draw(self.world, ox, oy)
+            self._draw_meteor_rocks(self.world, ox, oy)   # v3.18: камни в воздухе
             self.effects.draw(self.world, ox, oy)
             # v3.16: поле МАГНИТА — кольца и «тросы» притяжения поверх мира
             if any(t.alive and t.magnet_t > 0 for t in self.tanks):
@@ -3249,7 +3437,7 @@ class Game:
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
             "После смерти: ←/→ выбрать бота и ENTER — ВЗЯТЬ КОНТРОЛЬ над ним (v3.9). В командах — только за союзника.",
-            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ. КОМПАНЬОНЫ: ДРОН и МИНИ-ТАНК стреляют сами. Консоль (Ё): «помощь».",
+            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ и МЕТЕОРЫ — бегите из-под теней. КОМПАНЬОНЫ: ДРОН и МИНИ-ТАНК стреляют сами. Консоль (Ё): «помощь».",
         ]
         y = 290
         for s in lines:
@@ -3352,7 +3540,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.17 · ДРОНЫ", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.18 · МЕТЕОРЫ", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -4950,6 +5138,24 @@ class Game:
                 " КОНТРОЛЬ (v3.9)" % nm,
                 True, (190, 205, 255))
             self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, 166)))
+        # v3.18: предупреждение о МЕТЕОРИТНОМ ДОЖДЕ — мигающая плашка
+        # СВЕРХУ ВСЕГО (после строк ботов — их она не перекрывает,
+        # а наоборот): предупреждение важнее любых статусов
+        if self.met_warn > 0 or self.met_left > 0 or self.meteors:
+            now = pygame.time.get_ticks() / 1000.0
+            if self.met_warn > 0:
+                txt = "!! МЕТЕОРИТНЫЙ ДОЖДЬ: ОБСТРЕЛ ЧЕРЕЗ %.0f с !!" \
+                    % math.ceil(self.met_warn)
+            else:
+                txt = "!! МЕТЕОРИТЫ !! — БЕГИТЕ ИЗ-ПОД ТЕНЕЙ"
+            if self.met_warn <= 0 or int(now * 3) % 2 == 0:
+                img = get_font(23).render(txt, True, (255, 130, 60))
+                r = img.get_rect(center=(SCREEN_W / 2, 172))
+                pad = pygame.Surface((img.get_width() + 26, 34),
+                                     pygame.SRCALPHA)
+                pad.fill((40, 12, 8, 190))
+                self.screen.blit(pad, (r.x - 13, r.y - 8))
+                self.screen.blit(img, r)
 
     def _bot_row(self, t, idx, y, compact=False):
         """Компактная строка танка в HUD (v2.1): имя, HP, победы и статусы.
@@ -5106,6 +5312,12 @@ class Game:
         for c in self.companions:
             px2, py2 = int(x0 + c.x * k), int(y0 + c.y * k)
             pygame.draw.circle(self.screen, c.color, (px2, py2), 2)
+        # v3.18: метеоры — мигающие красные точки-цели: видно, куда падает
+        now = pygame.time.get_ticks() / 1000.0
+        if int(now * 4) % 2 == 0:
+            for m in self.meteors:
+                mx, my = int(x0 + m["x"] * k), int(y0 + m["y"] * k)
+                pygame.draw.circle(self.screen, (255, 90, 50), (mx, my), 2)
         pygame.draw.rect(self.screen, (150, 165, 230),
                          (x0 + self.cam[0] * k, y0 + self.cam[1] * k,
                           SCREEN_W * k, SCREEN_H * k), 1)
@@ -5202,7 +5414,7 @@ class Game:
         """Все слова, которые понимает консоль: команды, предметы, цели."""
         base = (["помощь", "список", "хп", "убить", "ждать", "сброс",
                  "счёт", "очистить", "экран", "телепорт", "магнит",
-                 "дрон", "мини"]
+                 "дрон", "мини", "метеорит"]
                 + list(self._con_reg.keys()) + list(self._CON_TARGETS))
         return sorted(set(base))
 
@@ -5346,6 +5558,7 @@ class Game:
                 "  телепорт — выбор клетки 5х5 и прыжок (F3 / билд ТЕЛЕПОРТ)",
                 "  магнит — притянуть всё вокруг (F4 / билд МАГНИТ)",
                 "  дрон / мини — спутник-помощник (билды ДРОН и МИНИ-ТАНК)",
+                "  метеорит — вызвать обстрел с неба (бежите из-под теней)",
                 "  список — все предметы · очистить — убрать этот текст",
                 "КОМУ: Игрок / Я / Бот / Бот2..5 / Союзник(2,3,4) / Босс / Все / число",
                 "(в командах Бот — это только ЧУЖАКИ, союзники — Союзник/Союзник2/3/4)",
@@ -5415,6 +5628,16 @@ class Game:
                 self._con_say("%s при вас — сам стреляет по чужакам."
                               % ("Старый спутник заменён: теперь " + name
                                  if old is not None else name))
+            return
+        if parts[0] in ("метеорит", "метеоры"):   # v3.18: обстрел с неба
+            if self.state != "fight":
+                self._con_say("Метеориты — только в бою.")
+            elif self.met_warn > 0 or self.met_left > 0 or self.meteors:
+                self._con_say("Обстрел уже идёт — переждите под укрытием.")
+            else:
+                self.met_t = 0.0
+                self._con_say("МЕТЕОРИТНЫЙ ДОЖДЬ: предупреждение %g с —"
+                              " бегите из-под теней!" % MET_WARN_T)
             return
         if parts[0] == "сброс":
             if self.state in ("intro", "fight", "round_end", "pause"):
