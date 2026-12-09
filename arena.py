@@ -728,6 +728,14 @@ class _WallsView:
         self._a = arena
 
     @property
+    def w(self):
+        return self._a.w        # v3.19: снарядам нужен размер поля
+
+    @property
+    def h(self):
+        return self._a.h        # (навесной мортиры падает за границей)
+
+    @property
     def rects(self):
         return self._a.rects
 

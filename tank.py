@@ -304,6 +304,22 @@ class Tank:
             pygame.draw.rect(s, self.light, (42, 18, 26, 14), border_radius=3)
             pygame.draw.rect(s, self.light, (64, 15, 5, 20), border_radius=1)
             pygame.draw.rect(s, self.color, (38, 15, 8, 20), border_radius=2)
+        elif self.wpn_key == "rail":
+            # v3.19 рельса: длинный тонкий ствол с двумя катушками-ускорителями
+            pygame.draw.rect(s, self.light, (42, 23, 28, 4), border_radius=1)
+            pygame.draw.rect(s, (170, 255, 255), (48, 20, 4, 10), border_radius=1)
+            pygame.draw.rect(s, (170, 255, 255), (58, 20, 4, 10), border_radius=1)
+            pygame.draw.rect(s, self.color, (39, 20, 7, 10), border_radius=2)
+        elif self.wpn_key == "mortar":
+            # v3.19 мортира: короткая жирная труба с широкой дул-чашей
+            pygame.draw.rect(s, self.light, (42, 18, 20, 14), border_radius=3)
+            pygame.draw.rect(s, self.light, (60, 15, 6, 20), border_radius=2)
+            pygame.draw.rect(s, self.color, (38, 16, 8, 18), border_radius=2)
+        elif self.wpn_key == "seeker":
+            # v3.19 охотник: пусковая труба ракет — короб с прицельным ящиком
+            pygame.draw.rect(s, self.light, (42, 19, 22, 12), border_radius=2)
+            pygame.draw.rect(s, (255, 150, 60), (46, 15, 9, 5), border_radius=1)
+            pygame.draw.rect(s, self.color, (38, 17, 8, 16), border_radius=2)
         else:
             pygame.draw.rect(s, self.light, (44, 22, 19, 7), border_radius=2)
             pygame.draw.rect(s, self.color, (41, 19, 7, 13), border_radius=2)
@@ -410,16 +426,22 @@ class Tank:
             elem = random.choice(self.element_keys) if self.element_keys else None
         # «Разбитый прицел» разбрасывает снаряды, «Твёрдые руки» лечат прицел
         sp = max(0.0, self.mods["spread_deg"])
+        # v3.19 «ТРИ СТВОЛА»: у Рельсы/Мортиры/Охотника СВОЙ тип снаряда
+        # (болт / навесной / ракета) — ведёт себя и рисуется по-своему;
+        # такие снаряды не рикошетят (болт втыкается, мортирный падает,
+        # ракета взрывается — отскоки им не положены)
+        kind = self.weapon.get("kind")
         for i, a in enumerate(angles):
             if sp > 0:
                 a = a + random.uniform(-sp, sp)
             bullets.append(Bullet(mx, my, a, self, damage=dmg, speed_mult=spd,
                                   element=elem,
-                                  bounces=(0 if shell == "ap"
+                                  bounces=(0 if (shell == "ap" or kind)
                                            else self.bullet_bounces),
                                   big=self.weapon.get("bigshot", False),
                                   he=(he and i == 0), shell=shell,
-                                  star=(shell == "star" and i == 0)))
+                                  star=(shell == "star" and i == 0),
+                                  kind=kind))
         # обойма: пока есть второй снаряд — короткая пауза, потом полная перезарядка
         if self.mag_ammo > 1:
             self.mag_ammo -= 1

@@ -3,6 +3,7 @@
 team44.png (4 на 4), console.png (консоль разработчика) и garage.png."""
 import os
 import sys
+import math
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -41,9 +42,10 @@ print("screenshot.png обновлён")
 # ----- кадр режима «все против всех» — БОЛЬШОЙ FFA на 8 танков (v2.7) -----
 g.mode = 13
 g.score = [0] * 8
+g.build = ("heavy", "armored", "seeker", "turtle", "fire", (), (), ())  # v3.19: у игрока ОХОТНИК
 g.bot_builds = [("light", "light", "shotgun", "sprinter", "electric"),
-                ("heavy", "armored", "howitzer", "turtle", "fire"),
-                ("medium", "medium", "rapidgun", "gunner", "poison"),
+                ("heavy", "armored", "mortar", "turtle", "fire"),
+                ("medium", "medium", "rail", "gunner", "poison"),
                 ("sport", "compact", "long", "none", "vamp"),
                 ("light", "compact", "twin", "sprinter", "water"),
                 ("heavy", "heavy", "standard", "gunner", "earth"),
@@ -76,6 +78,21 @@ _mini = Companion("mini", _bot2)
 _mini.x, _mini.y = _bot2.x - 80, _bot2.y + 40
 g.companions.append(_mini)
 g.player.comp_kind = "drone"
+# v3.19 постановка: в кадре летят ВСЕ ТРИ новых снаряда — ракета
+# «Охотника» с огненным хвостом, болт «Рельсы» и навесной снаряд
+# «Мортиры» с тенью (ещё в воздухе над стеной)
+from bullet import Bullet as _Bullet
+_foe = min((t for t in g.tanks if t is not g.player and t.alive),
+           key=lambda t: (t.x - g.player.x) ** 2 + (t.y - g.player.y) ** 2)
+_ang = math.degrees(math.atan2(_foe.y - g.player.y, _foe.x - g.player.x))
+g.bullets.append(_Bullet(g.player.x + 50, g.player.y + 30, _ang, g.player,
+                         damage=34, speed_mult=0.82, kind="missile"))
+g.bullets.append(_Bullet(g.cam[0] + 380, g.cam[1] + 300, -25, g.player,
+                         damage=33, speed_mult=1.6, kind="bolt"))
+g.bullets.append(_Bullet(g.cam[0] + 640, g.cam[1] + 180, 15, g.player,
+                         damage=48, speed_mult=0.72, kind="shell"))
+for _ in range(22):        # хвост ракеты успевает вырасти, снаряды в кадре
+    g.update(1 / 60.0)
 g.draw()
 out = "/home/z/my-project/tool-results/ffa.png"
 pygame.image.save(g.screen, out)
@@ -122,7 +139,7 @@ g.state = "fight"
 g.con_open = True
 g.con_input = "Ту"
 g.con_lines = ["> Огонь Игрок", "Выдано «Огонь»: Игрок",
-               "> Гаубица Бот", "Выдано «Гаубица»: Бот",
+               "> Рельса Бот", "Выдано «Рельса»: Бот",
                "> Веер", "Кликни по карте, чтобы поставить «ВЕЕР»."]
 g._cam_snap()
 g.draw()
@@ -172,8 +189,8 @@ g.mode = 25                       # ШТУРМ 5 на 5
 g.assault_side = "def"
 g.score = [0, 0]
 g.bot_builds = [("light", "compact", "shotgun", "sprinter", "electric"),
-                ("heavy", "armored", "howitzer", "turtle", "fire"),
-                ("medium", "medium", "rapidgun", "gunner", "poison"),
+                ("heavy", "armored", "mortar", "turtle", "fire"),
+                ("medium", "medium", "rail", "gunner", "poison"),
                 ("sport", "light", "long", "none", "vamp"),
                 ("heavy", "heavy", "standard", "turtle", "earth"),
                 ("light", "light", "twin", "sprinter", "water"),

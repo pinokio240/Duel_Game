@@ -873,7 +873,7 @@ def test_new_weapons():
         def play(self, *a, **k): pass
 
     fx, snd = _Fx(), _Snd()
-    check("в арсенале 6 дул", len(WEAPONS) == 6)
+    check("в арсенале 9 дул", len(WEAPONS) == 9)
 
     sh = Tank(0, 0, 0, "medium", "medium", COL, "shotgun", "none")
     bs = []
@@ -6457,6 +6457,161 @@ def test_v318_meteors():
     check("мир, миникарта и HUD с обстрелом рисуются без падений", True)
 
 
+# ---------- v3.19 «ТРИ СТВОЛА»: рельса, мортира, охотник ----------
+def test_v319_three_guns():
+    from settings import (WEAPONS, BULLET_DAMAGE, BULLET_SPEED,
+                          MORTAR_AIR_T, HOMING_RANGE, HOMING_TURN)
+    from bullet import Bullet
+    from bot import random_build
+
+    class _Fx:
+        def burst(self, *a, **k): pass
+        def float_text(self, *a, **k): pass
+        def ring(self, *a, **k): pass
+        def shake(self, *a, **k): pass
+
+    class _Snd:
+        def play(self, *a, **k): pass
+
+    class _FakeArena:
+        """Мини-поле для снарядов: свои стены и размеры мира."""
+        def __init__(self, rects=(), w=4000, h=4000):
+            self.rects = list(rects)
+            self.w, self.h = w, h
+
+    fx, snd = _Fx(), _Snd()
+
+    # --- каталог: 9 дул, у каждого нового свой тип снаряда ---
+    check("в арсенале 9 дул", len(WEAPONS) == 9)
+    check("у Рельсы/Мортиры/Охотника свои снаряды (bolt/shell/missile)",
+          WEAPONS["rail"].get("kind") == "bolt"
+          and WEAPONS["mortar"].get("kind") == "shell"
+          and WEAPONS["seeker"].get("kind") == "missile")
+    check("у старых шести дул тип снаряда не задан",
+          all("kind" not in WEAPONS[k] for k in
+              ("standard", "twin", "long", "shotgun", "rapidgun", "howitzer")))
+
+    # --- РЕЛЬСА: болт прошивает танки насквозь ---
+    rl = Tank(0, 0, 0, "medium", "medium", COL, "rail", "none")
+    br_ = []
+    rl.cooldown = 0
+    rl.try_shoot(br_, fx, snd)
+    check("рельса: болт пробивает насквозь и не рикошетит",
+          len(br_) == 1 and br_[0].through and br_[0].bounces == 0)
+    check("рельса: болт летит быстрее пули (x1.6)",
+          math.hypot(br_[0].vx, br_[0].vy) > BULLET_SPEED * 1.5,
+          "(%.0f px/с)" % math.hypot(br_[0].vx, br_[0].vy))
+    me = Tank(0, 0, 0, "medium", "medium", COL)
+    foe1 = Tank(100, 0, 0, "medium", "medium", (255, 46, 122))
+    foe2 = Tank(170, 0, 0, "medium", "medium", (255, 46, 122))
+    bolt = Bullet(40, 0, 0, me, damage=BULLET_DAMAGE, speed_mult=1.6,
+                  kind="bolt")
+    aa1 = _FakeArena()
+    for _ in range(30):
+        bolt.update(1 / 60.0, aa1, (me, foe1, foe2), fx, snd)
+    check("рельса: оба врага на линии пробиты, болт летит дальше",
+          foe1.hp < foe1.max_hp and foe2.hp < foe2.max_hp
+          and not bolt.dead)
+    hp1 = foe1.hp
+    for _ in range(10):
+        bolt.update(1 / 60.0, aa1, (me, foe1, foe2), fx, snd)
+    check("рельса: одного врага болт бьёт только ОДИН раз",
+          foe1.hp == hp1)
+
+    # --- МОРТИРА: навесной снаряд летит ПОВЕРХ стен и танков ---
+    mr = Tank(0, 0, 0, "medium", "medium", COL, "mortar", "none")
+    bm_ = []
+    mr.cooldown = 0
+    mr.try_shoot(bm_, fx, snd)
+    check("мортира: навесной снаряд без рикошетов",
+          len(bm_) == 1 and bm_[0].kind == "shell" and bm_[0].bounces == 0)
+    wall1 = pygame.Rect(150, -60, 40, 120)   # стена поперёк курса
+    wall2 = pygame.Rect(360, -60, 40, 120)   # вторая — за ней
+    aa2 = _FakeArena([wall1, wall2])
+    over = Bullet(0, 0, 0, me, damage=48, speed_mult=0.72,
+                  kind="shell", bounces=0)
+    for _ in range(30):                      # 0.5 с — снаряд ещё в воздухе
+        over.update(1 / 60.0, aa2, (me,), fx, snd)
+    check("мортира: в полёте пролетела СКВОЗЬ первую стену",
+          not over.dead and over.x > wall1.right, "(x=%.0f)" % over.x)
+    for _ in range(45):                      # снизилась — врежется во вторую
+        if over.dead:
+            break
+        over.update(1 / 60.0, aa2, (me,), fx, snd)
+    check("мортира: после снижения врезается в следующую стену",
+          over.dead and over.x > wall2.left, "(x=%.0f)" % over.x)
+    aa3 = _FakeArena()
+    foe3 = Tank(80, 0, 0, "medium", "medium", (255, 46, 122))
+    sh2 = Bullet(0, 0, 0, me, damage=48, speed_mult=0.72,
+                 kind="shell", bounces=0)
+    for _ in range(30):
+        sh2.update(1 / 60.0, aa3, (me, foe3), fx, snd)
+    check("мортира: в полёте пролетает НАД танком, не задев его",
+          not sh2.dead and foe3.hp == foe3.max_hp
+          and sh2.x > foe3.x + foe3.radius)
+    aa4 = _FakeArena(w=300, h=300)
+    sh3 = Bullet(0, 0, 0, me, damage=48, speed_mult=0.72,
+                 kind="shell", bounces=0)
+    for _ in range(70):
+        if sh3.dead:
+            break
+        sh3.update(1 / 60.0, aa4, (me,), fx, snd)
+    check("мортира: перелетевший поле снаряд падает ЗА КАРТОЙ",
+          sh3.dead and sh3.x > 300, "(x=%.0f)" % sh3.x)
+
+    # --- ОХОТНИК: ракета сама наводится ---
+    sk = Tank(0, 0, 0, "medium", "medium", COL, "seeker", "none")
+    bs_ = []
+    sk.cooldown = 0
+    sk.try_shoot(bs_, fx, snd)
+    check("охотник: стреляет ракетой без рикошетов",
+          len(bs_) == 1 and bs_[0].kind == "missile" and bs_[0].bounces == 0)
+    check("охотник: ракета медленнее штатного снаряда",
+          math.hypot(bs_[0].vx, bs_[0].vy) < BULLET_SPEED,
+          "(%.0f px/с)" % math.hypot(bs_[0].vx, bs_[0].vy))
+    aa5 = _FakeArena()
+    prey = Tank(200, 160, 0, "medium", "medium", (255, 46, 122))
+    mis = Bullet(0, 0, 0, me, damage=34, kind="missile", bounces=0)
+    for _ in range(90):
+        if mis.dead:
+            break
+        mis.update(1 / 60.0, aa5, (me, prey), fx, snd)
+    check("охотник: ракета сама навелась и попала во врага сбоку",
+          prey.hp < prey.max_hp and mis.dead, "(hp %d)" % prey.hp)
+    aa6 = _FakeArena()
+    lone = Bullet(0, 0, 0, me, damage=34, kind="missile", bounces=0)
+    a0 = math.degrees(math.atan2(lone.vy, lone.vx))
+    for _ in range(60):
+        lone.update(1 / 60.0, aa6, (me,), fx, snd)
+    a1 = math.degrees(math.atan2(lone.vy, lone.vx))
+    check("охотник: цели нет — ракета летит прямо",
+          not lone.dead and abs((a1 - a0 + 540) % 360 - 180) < 0.01)
+    aa7 = _FakeArena()
+    buddy = Tank(200, 160, 0, "medium", "medium", (255, 46, 122))
+    me.team = 0
+    buddy.team = 0
+    ally = Bullet(0, 0, 0, me, damage=34, kind="missile", bounces=0)
+    a0 = math.degrees(math.atan2(ally.vy, ally.vx))
+    for _ in range(60):
+        ally.update(1 / 60.0, aa7, (me, buddy), fx, snd)
+    a1 = math.degrees(math.atan2(ally.vy, ally.vx))
+    check("охотник: союзника не видит — курс прямой, он цел",
+          buddy.hp == buddy.max_hp
+          and abs((a1 - a0 + 540) % 360 - 180) < 0.01)
+
+    # --- боты берут новые дула из общего арсенала ---
+    random.seed(7)
+    got = {random_build()[2] for _ in range(400)}
+    check("боты берут рельсу/мортиру/охотника в сборках",
+          {"rail", "mortar", "seeker"} <= got)
+
+    # --- спрайты трёх новых стволов рисуются без падений ---
+    sprites = [Tank(0, 0, 0, "medium", "medium", COL, k, "none")._sprite
+               for k in ("rail", "mortar", "seeker")]
+    check("стволы рельсы/мортиры/охотника собираются в спрайт",
+          all(s.get_width() > 0 for s in sprites))
+
+
 def _ang_diff_local(a, b):
     return ((a - b + 180) % 360) - 180
 
@@ -6509,6 +6664,7 @@ if __name__ == "__main__":
     test_v316_magnet()
     test_v317_companions()
     test_v318_meteors()
+    test_v319_three_guns()
     test_bigmap()
     test_points()
     test_score_table()

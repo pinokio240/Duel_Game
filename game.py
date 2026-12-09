@@ -32,7 +32,7 @@ from settings import (SCREEN_W, SCREEN_H, FPS, TITLE, COL_TEXT, COL_DIM,
                       ASSAULT_KIT_MINES,
                       STAR_SHARDS, STAR_SHARD_DAMAGE, STAR_SHARD_LIFE,
                       STAR_SHARD_SPEED_MULT,
-                      SHELL_STAR_DAMAGE_MULT,
+                      SHELL_STAR_DAMAGE_MULT, MORTAR_AIR_T,
                       CMD_PERIOD_MIN, CMD_PERIOD_MAX, CMD_HOLD_MIN,
                       CMD_HOLD_MAX, CMD_REACT_T,
                       HE_SPLASH_DAMAGE, HE_SPLASH_RADIUS,
@@ -2858,9 +2858,13 @@ class Game:
         self.sounds.play("freeze")
 
     def _bullet_vs_barriers(self, b):
-        """Снаряд врезался в стену-барьер: стена теряет прочность."""
+        """Снаряд врезался в стену-барьер: стена теряет прочность.
+        v3.19: НАВЕСНОЙ снаряд мортиры в полёте летит ПОВЕРХ стен —
+        пока не снизился, барьеры его не трогают."""
         if b.dead:
             return
+        if getattr(b, "kind", "") == "shell" and b.age < MORTAR_AIR_T:
+            return   # навесной ещё в воздухе — стены под ним
         for br in self.barriers:
             if _pt_seg_dist(b.x, b.y, br.p1, br.p2) < BARRIER_THICK / 2 + 5:
                 br.hp -= b.damage
@@ -3437,7 +3441,7 @@ class Game:
             "В окне ПЛИТКИ БОТОВ (клик или Tab — кому приказ) и «ВСЯ КОМАНДА» (T). Бой не останавливается.",
             "F — мина  Q — стена  R — ТУРЕЛЬ  H — РЕМОНТ  X — ЭМИ  V — КРУГОВОЙ АД (снаряд и СТИХИЯ)  B — КАМИКАДЗЕ 3×25  C — КОНУС  Z — ВОЛНА (кольцо)",
             "После смерти: ←/→ выбрать бота и ENTER — ВЗЯТЬ КОНТРОЛЬ над ним (v3.9). В командах — только за союзника.",
-            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ и МЕТЕОРЫ — бегите из-под теней. КОМПАНЬОНЫ: ДРОН и МИНИ-ТАНК стреляют сами. Консоль (Ё): «помощь».",
+            "Вражеский ★ КОМАНДИР приказывает своим. С неба падают ЯЩИКИ-СЮРПРИЗЫ и МЕТЕОРЫ — бегите из-под теней. КОМПАНЬОНЫ: ДРОН и МИНИ-ТАНК стреляют сами. ТРИ НОВЫХ ДУЛА: РЕЛЬСА прошивает насквозь, МОРТИРА летит ПОВЕРХ стен, ракета ОХОТНИКА наводится сама. Консоль (Ё): «помощь».",
         ]
         y = 290
         for s in lines:
@@ -3540,7 +3544,7 @@ class Game:
             "или Enter / T / M — мышью можно нажать любую кнопку", True, COL_DIM)
         self.screen.blit(img, img.get_rect(center=(SCREEN_W / 2, y + 96)))
         # версия
-        img = get_font(16, bold=False).render("v3.18 · МЕТЕОРЫ", True, (60, 66, 95))
+        img = get_font(16, bold=False).render("v3.19 · ТРИ СТВОЛА", True, (60, 66, 95))
         self.screen.blit(img, img.get_rect(bottomright=(SCREEN_W - 12,
                                                         SCREEN_H - 12)))
 
@@ -5343,6 +5347,10 @@ class Game:
             reg[info["name"].lower()] = ("pu", kind)
         reg["заморозка"] = ("pu", "freeze")   # алиас ЭМИ
         reg["ящик"] = ("pu", "crate")         # v3.14: алиас авиасброса
+        # v3.19: алиасы новых дул
+        reg["рельсотрон"] = ("wpn", "rail")
+        reg["ракета"] = ("wpn", "seeker")
+        reg["самонаводка"] = ("wpn", "seeker")
         return reg
 
     _CON_TARGETS = ("игрок", "я", "бот", "бот1", "бот2", "бот3", "бот4", "бот5",
